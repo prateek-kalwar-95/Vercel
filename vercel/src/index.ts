@@ -13,6 +13,7 @@ import {
     findPackageJsonDirs,
     generateRandomId,
     normalizeRootDir,
+    normalizeSubdomain,
     parseRepoUrl,
     type DetectedProject,
 } from "./utils.js";
@@ -36,6 +37,13 @@ await pubsub.connect();
 const corsOrigins = process.env.CORS_ORIGIN
     ? process.env.CORS_ORIGIN.split(",").map((origin) => origin.trim()).filter(Boolean)
     : "*";
+
+const deployProtocol = process.env.DEPLOY_PROTOCOL || "http";
+const deployBaseDomain = process.env.DEPLOY_BASE_DOMAIN || "localhost:3001";
+
+function buildDeployUrl(subdomain: string): string {
+    return `${deployProtocol}://${subdomain}.${deployBaseDomain}`;
+}
 
 const app = express();
 app.use(cors({ origin: corsOrigins }));
@@ -319,18 +327,28 @@ app.post("/deploy", async (req, res) => {
                 : parsed.branch;
 
         const projectId = generateRandomId();
+        const rawAlias =
+            typeof req.body?.aliasId === "string" && req.body.aliasId.trim()
+                ? normalizeSubdomain(req.body.aliasId)
+                : projectId;
+        const redeployOf =
+            typeof req.body?.redeployOf === "string" ? req.body.redeployOf.trim() : "";
 
         await publisher.hSet("status", projectId, "cloning");
         await publisher.hSet(`deployment:${projectId}`, {
             repoUrl: parsed.cloneUrl,
             rootDir,
             branch: branch || "",
+            aliasId: rawAlias,
+            redeployOf,
             status: "cloning",
         });
 
         // Respond immediately so the frontend can open the SSE stream right away
         res.status(202).json({
             id: projectId,
+            aliasId: rawAlias,
+            redeployOf: redeployOf || undefined,
             cloneUrl: parsed.cloneUrl,
             rootDir: rootDir || ".",
             branch: branch || undefined,
@@ -398,12 +416,20 @@ app.get("/logs/:id/stream", async (req, res) => {
         }
     }
 
+    const aliasId = meta.aliasId || id;
+    const activeDeploymentId = (await subscriber.get(`alias:${aliasId}`)) || undefined;
+
     writeSseEvent(res, "init", {
         status: status || meta.status || "cloning",
         rootDir: meta.rootDir || "",
         branch: meta.branch || "",
+        aliasId,
+        activeDeploymentId: activeDeploymentId || null,
+        redeployOf: meta.redeployOf || null,
+        duration: meta.duration ? Number(meta.duration) : null,
         error: meta.error || null,
         url: meta.url || null,
+        snapshotUrl: meta.snapshotUrl || null,
         logs: history,
     });
 
@@ -453,13 +479,120 @@ app.get("/status", async (req, res) => {
         subscriber.hGetAll(`deployment:${id}`),
     ]);
 
+    const aliasId = meta.aliasId || id;
+    const activeDeploymentId = await subscriber.get(`alias:${aliasId}`);
+
     res.json({
         status,
         rootDir: meta.rootDir || "",
         branch: meta.branch || "",
+        aliasId,
+        activeDeploymentId: activeDeploymentId || null,
+        redeployOf: meta.redeployOf || null,
+        duration: meta.duration ? Number(meta.duration) : null,
         error: meta.error || null,
         url: meta.url || null,
+        snapshotUrl: meta.snapshotUrl || null,
     });
+});
+
+app.get("/alias/:aliasId", async (req, res) => {
+    try {
+        const aliasId = normalizeSubdomain(req.params.aliasId || "");
+        const activeDeploymentId = await subscriber.get(`alias:${aliasId}`);
+        res.json({
+            aliasId,
+            activeDeploymentId: activeDeploymentId || null,
+            url: buildDeployUrl(aliasId),
+        });
+    } catch (error) {
+        const message = error instanceof Error ? error.message : "Invalid alias.";
+        res.status(400).json({ error: message });
+    }
+});
+
+app.post("/deployments/:id/promote", async (req, res) => {
+    try {
+        const id = req.params.id;
+        if (!id) {
+            res.status(400).json({ error: "Missing deployment id." });
+            return;
+        }
+
+        const [status, meta] = await Promise.all([
+            subscriber.hGet("status", id),
+            subscriber.hGetAll(`deployment:${id}`),
+        ]);
+
+        if (!status && !meta.status) {
+            res.status(404).json({ error: `Deployment "${id}" not found.` });
+            return;
+        }
+
+        if ((status || meta.status) !== "live") {
+            res.status(400).json({ error: "Only live deployments can be promoted or rolled back." });
+            return;
+        }
+
+        const aliasId =
+            typeof req.body?.aliasId === "string" && req.body.aliasId.trim()
+                ? normalizeSubdomain(req.body.aliasId)
+                : meta.aliasId || id;
+
+        const url = buildDeployUrl(aliasId);
+        await publisher.set(`alias:${aliasId}`, id);
+        await publisher.hSet(`deployment:${id}`, { aliasId, url });
+
+        res.json({
+            aliasId,
+            activeDeploymentId: id,
+            url,
+        });
+    } catch (error) {
+        const message = error instanceof Error ? error.message : "Failed to promote deployment.";
+        res.status(400).json({ error: message });
+    }
+});
+
+app.post("/deployments/:id/domain", async (req, res) => {
+    try {
+        const id = req.params.id;
+        const rawDomain = req.body?.domain ?? req.body?.subdomain;
+        if (!id || typeof rawDomain !== "string" || !rawDomain.trim()) {
+            res.status(400).json({ error: "Subdomain or domain is required." });
+            return;
+        }
+
+        const subdomain = normalizeSubdomain(rawDomain);
+
+        const [status, meta] = await Promise.all([
+            subscriber.hGet("status", id),
+            subscriber.hGetAll(`deployment:${id}`),
+        ]);
+
+        if (!status && !meta.status) {
+            res.status(404).json({ error: `Deployment "${id}" not found.` });
+            return;
+        }
+
+        if ((status || meta.status) !== "live") {
+            res.status(400).json({ error: "Wait until the deployment is live before assigning a domain." });
+            return;
+        }
+
+        const url = buildDeployUrl(subdomain);
+        await publisher.set(`alias:${subdomain}`, id);
+        await publisher.hSet(`deployment:${id}`, { aliasId: subdomain, url });
+
+        res.json({
+            aliasId: subdomain,
+            activeDeploymentId: id,
+            url,
+        });
+    } catch (error) {
+        const message = error instanceof Error ? error.message : "Failed to assign domain.";
+        res.status(400).json({ error: message });
+    }
 });
 
 const PORT = Number(process.env.PORT) || 3000;

@@ -25,6 +25,7 @@ async function main() {
         if (!id) continue;
 
         console.log("[Worker] Processing deployment:", id);
+        const startedAt = Date.now();
         const localWorkDir = path.join(process.cwd(), "dist", "output", id);
         const logger = new DeploymentLogger(publisher, id);
 
@@ -32,6 +33,7 @@ async function main() {
             await logger.initSeq();
             const meta = await publisher.hGetAll(`deployment:${id}`);
             const rootDir = meta.rootDir || "";
+            const aliasId = meta.aliasId || id;
 
             await logger.setStatus("building");
             logger.log("system", `Worker picked up build job for ${id} (rootDir: ${rootDir || "."}).`);
@@ -52,10 +54,27 @@ async function main() {
 
             await copyFinalDist(id, rootDir);
 
-            const deployUrl = `${deployProtocol}://${id}.${deployBaseDomain}`;
-            logger.log("system", `Deployment is live at ${deployUrl}`);
-            await logger.setStatus("live", { url: deployUrl });
-            console.log(`[Worker] Deployment ${id} (dir: ${rootDir || "."}) is live.`);
+            // Atomically point alias:<aliasId> to this build only after all artifacts succeed
+            await publisher.set(`alias:${aliasId}`, id);
+
+            const durationSec = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
+            const deployUrl = `${deployProtocol}://${aliasId}.${deployBaseDomain}`;
+            const snapshotUrl = `${deployProtocol}://${id}.${deployBaseDomain}`;
+
+            logger.log(
+                "system",
+                `Deployment is live at ${deployUrl} (build ${id}, ${durationSec}s)`
+            );
+            await logger.setStatus("live", {
+                url: deployUrl,
+                snapshotUrl,
+                aliasId,
+                activeDeploymentId: id,
+                duration: durationSec,
+            });
+            console.log(
+                `[Worker] Deployment ${id} (alias: ${aliasId}, dir: ${rootDir || "."}) is live in ${durationSec}s.`
+            );
         } catch (error) {
             const message = error instanceof Error ? error.message : "Unknown build error.";
             console.error(`[Worker Error] Deployment ${id} failed:`, message);

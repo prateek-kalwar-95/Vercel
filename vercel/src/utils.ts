@@ -89,6 +89,35 @@ export function normalizeRootDir(rootDir?: string): string {
     return cleaned;
 }
 
+const RESERVED_SUBDOMAINS = new Set(["api", "www", "pushport", "admin", "mail"]);
+
+export function normalizeSubdomain(raw: string): string {
+    let cleaned = raw.trim().toLowerCase();
+    cleaned = cleaned.replace(/^https?:\/\//, "").split("/")[0] || "";
+
+    // Strip known base domain suffixes if user pastes a full URL/hostname
+    const baseDomain = (process.env.DEPLOY_BASE_DOMAIN || "localhost:3001").toLowerCase();
+    if (cleaned.endsWith(`.${baseDomain}`)) {
+        cleaned = cleaned.slice(0, -(`.${baseDomain}`).length);
+    } else if (cleaned.endsWith(".pushport.tech")) {
+        cleaned = cleaned.slice(0, -".pushport.tech".length);
+    } else if (cleaned.endsWith(".localhost:3001")) {
+        cleaned = cleaned.slice(0, -".localhost:3001".length);
+    } else if (cleaned.endsWith(".localhost")) {
+        cleaned = cleaned.slice(0, -".localhost".length);
+    }
+
+    if (!/^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/.test(cleaned)) {
+        throw new Error(
+            "Subdomain must be 1–40 characters using lowercase letters, numbers, and hyphens."
+        );
+    }
+    if (RESERVED_SUBDOMAINS.has(cleaned)) {
+        throw new Error(`"${cleaned}" is a reserved subdomain.`);
+    }
+    return cleaned;
+}
+
 export type ProjectKind = "frontend" | "backend" | "other";
 
 export interface DetectedProject {

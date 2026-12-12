@@ -1,14 +1,17 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { useAppNavigation } from '../../context/NavigationContext';
 import {
+  ArrowUpCircle,
   ArrowUpRight,
   Check,
+  Code2,
   Copy,
   ExternalLink,
+  Globe,
   RotateCcw,
   Trash2,
 } from 'lucide-react';
+import { useAppNavigation } from '../../context/NavigationContext';
 import { Deployment } from '../../store/useStore';
 import { DeploymentStatus } from '../DeploymentStatus';
 import { Button } from '../ui/Button';
@@ -16,17 +19,27 @@ import { ActionMenu, ActionMenuItem } from '../ui/ActionMenu';
 
 interface DeploymentHeaderProps {
   deployment: Deployment;
+  isActiveProduction: boolean;
+  isOlderThanActive: boolean;
   isRedeploying: boolean;
+  isUpdatingAlias: boolean;
   onCopyUrl: (url: string) => void;
   onRedeploy: () => void;
+  onPromote: (mode: 'rollback' | 'promote') => void;
+  onAssignDomain: () => void;
   onRequestDelete: () => void;
 }
 
 export function DeploymentHeader({
   deployment,
+  isActiveProduction,
+  isOlderThanActive,
   isRedeploying,
+  isUpdatingAlias,
   onCopyUrl,
   onRedeploy,
+  onPromote,
+  onAssignDomain,
   onRequestDelete,
 }: DeploymentHeaderProps) {
   const [copied, setCopied] = useState(false);
@@ -36,6 +49,7 @@ export function DeploymentHeader({
   const displayUrl = deployment.url
     ? deployment.url.replace(/^https?:\/\//, '')
     : null;
+  const canSwitchAlias = isLive && !isActiveProduction;
 
   const handleCopy = () => {
     if (!deployment.url) return;
@@ -45,6 +59,38 @@ export function DeploymentHeader({
   };
 
   const menuItems: ActionMenuItem[] = [
+    ...(canSwitchAlias
+      ? [
+          ...(isOlderThanActive
+            ? [
+                {
+                  label: isUpdatingAlias ? 'Rolling back...' : 'Instant Rollback',
+                  icon: <RotateCcw className="h-3.5 w-3.5" />,
+                  disabled: isUpdatingAlias,
+                  onClick: () => onPromote('rollback'),
+                },
+              ]
+            : []),
+          {
+            label: isUpdatingAlias ? 'Promoting...' : 'Promote',
+            icon: <ArrowUpCircle className="h-3.5 w-3.5" />,
+            disabled: isUpdatingAlias,
+            onClick: () => onPromote('promote'),
+          },
+        ]
+      : []),
+    {
+      label: isRedeploying ? 'Redeploying...' : 'Redeploy',
+      icon: <RotateCcw className="h-3.5 w-3.5" />,
+      disabled: isRedeploying,
+      dividerBefore: canSwitchAlias,
+      onClick: onRedeploy,
+    },
+    {
+      label: 'View Source',
+      icon: <Code2 className="h-3.5 w-3.5" />,
+      onClick: () => window.open(deployment.repoUrl, '_blank', 'noopener,noreferrer'),
+    },
     ...(isLive && deployment.url
       ? [
           {
@@ -52,23 +98,24 @@ export function DeploymentHeader({
             icon: <Copy className="h-3.5 w-3.5" />,
             onClick: handleCopy,
           },
+          {
+            label: 'Assign Domain',
+            icon: <Globe className="h-3.5 w-3.5" />,
+            onClick: onAssignDomain,
+          },
+          {
+            label: 'Visit',
+            icon: <ExternalLink className="h-3.5 w-3.5" />,
+            onClick: () =>
+              window.open(deployment.url, '_blank', 'noopener,noreferrer'),
+          },
         ]
       : []),
-    {
-      label: 'View repository',
-      icon: <ExternalLink className="h-3.5 w-3.5" />,
-      onClick: () => window.open(deployment.repoUrl, '_blank', 'noopener,noreferrer'),
-    },
-    {
-      label: isRedeploying ? 'Redeploying...' : 'Redeploy',
-      icon: <RotateCcw className="h-3.5 w-3.5" />,
-      disabled: isRedeploying,
-      onClick: onRedeploy,
-    },
     {
       label: 'Delete',
       icon: <Trash2 className="h-3.5 w-3.5" />,
       variant: 'danger' as const,
+      dividerBefore: true,
       onClick: onRequestDelete,
     },
   ];
@@ -102,10 +149,15 @@ export function DeploymentHeader({
               {deployment.repoName}
             </h1>
             <DeploymentStatus status={deployment.status} />
+            {isActiveProduction && (
+              <span className="inline-flex items-center rounded-full border border-[#3B82F6]/30 bg-[#3B82F6]/10 px-2.5 py-0.5 text-[11px] font-medium text-[#3B82F6]">
+                Production
+              </span>
+            )}
           </div>
 
           {isLive && deployment.url && displayUrl ? (
-            <div className="flex items-center gap-2 min-w-0">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
               <a
                 href={deployment.url}
                 target="_blank"
@@ -127,6 +179,11 @@ export function DeploymentHeader({
                   <Copy className="h-3.5 w-3.5" />
                 )}
               </button>
+              {deployment.duration && (
+                <span className="font-mono text-[12px] text-[#85858D]">
+                  · Built in {deployment.duration}s
+                </span>
+              )}
             </div>
           ) : (
             <p className="font-mono text-[13px] text-[#85858D]">

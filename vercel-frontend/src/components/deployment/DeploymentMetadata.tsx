@@ -57,8 +57,13 @@ export function DeploymentMetadata({ deployment }: DeploymentMetadataProps) {
       {/* Deployment ID */}
       <div className="space-y-1 min-w-0">
         <div className="text-[12px] font-medium text-[#85858D]">Deployment ID</div>
-        <div className="font-mono text-[13px] font-medium text-[#FAFAFA] truncate">
-          {deployment.id}
+        <div className="flex flex-wrap items-center gap-2 font-mono text-[13px] font-medium text-[#FAFAFA] truncate">
+          <span>{deployment.id}</span>
+          {deployment.redeployOf && (
+            <span className="text-[12px] font-normal text-[#85858D]">
+              (redeploy of {deployment.redeployOf})
+            </span>
+          )}
         </div>
       </div>
     </div>

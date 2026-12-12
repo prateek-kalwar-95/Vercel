@@ -4,6 +4,8 @@ import { AlertCircle, FolderGit2, Plus, RefreshCw, SearchX } from 'lucide-react'
 import { useAppNavigation } from '../context/NavigationContext';
 import { Deployment, DeploymentStatus, useStore } from '../store/useStore';
 import { useToast } from '../store/useToast';
+import { API_BASE, getDeploymentUrl } from '../lib/config';
+import { promoteDeployment, triggerRedeploy } from '../lib/deploymentApi';
 import { Button } from '../components/ui/Button';
 import { ConfirmationDialog } from '../components/ui/ConfirmationDialog';
 import { SearchInput } from '../components/SearchInput';
@@ -12,8 +14,7 @@ import { DeploymentTable } from '../components/DeploymentTable';
 import { DeploymentTableSkeleton } from '../components/SkeletonLoader';
 import { EmptyState } from '../components/EmptyState';
 import { ImportRepositoryModal } from '../components/ImportRepositoryModal';
-
-import { API_BASE, getDeploymentUrl } from '../lib/config';
+import { AssignDomainModal } from '../components/AssignDomainModal';
 
 type StatusFilter = 'ALL' | 'LIVE' | 'IN_PROGRESS' | 'QUEUED' | 'FAILED';
 type SortOrder = 'NEWEST' | 'OLDEST';
@@ -40,8 +41,10 @@ const IN_PROGRESS_STATUSES: DeploymentStatus[] = [
 
 export function Dashboard({ initialImportOpen = false }: { initialImportOpen?: boolean }) {
   const deployments = useStore((state) => state.deployments);
+  const activeByAlias = useStore((state) => state.activeByAlias);
   const hasHydrated = useStore((state) => state.hasHydrated);
   const addDeployment = useStore((state) => state.addDeployment);
+  const setAliasActive = useStore((state) => state.setAliasActive);
   const deleteDeployment = useStore((state) => state.deleteDeployment);
   const showToast = useToast((state) => state.showToast);
 
@@ -53,7 +56,9 @@ export function Dashboard({ initialImportOpen = false }: { initialImportOpen?: b
   const [sortOrder, setSortOrder] = useState<SortOrder>('NEWEST');
   const [importOpen, setImportOpen] = useState(initialImportOpen);
   const [deleteTarget, setDeleteTarget] = useState<Deployment | null>(null);
+  const [assignDomainTarget, setAssignDomainTarget] = useState<Deployment | null>(null);
   const [redeployingId, setRedeployingId] = useState<string | null>(null);
+  const [updatingAliasId, setUpdatingAliasId] = useState<string | null>(null);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [isSyncing, setIsSyncing] = useState(false);
 
@@ -79,13 +84,24 @@ export function Dashboard({ initialImportOpen = false }: { initialImportOpen?: b
           throw new Error(`Status check failed (${res.status})`);
         }
         const data = await res.json();
+        const aliasKey = data.aliasId || d.aliasId || d.id;
+
         if (data.status === 'live') {
+          const liveUrl = data.url || getDeploymentUrl(aliasKey);
           useStore.getState().updateDeploymentStatus(
             d.id,
             'LIVE',
             `[System] Deployment completed successfully.`,
-            data.url || getDeploymentUrl(d.id)
+            liveUrl,
+            {
+              aliasId: aliasKey,
+              snapshotUrl: data.snapshotUrl || getDeploymentUrl(d.id),
+              duration: typeof data.duration === 'number' ? data.duration : undefined,
+            }
           );
+          useStore
+            .getState()
+            .setAliasActive(aliasKey, data.activeDeploymentId || d.id);
         } else if (data.status === 'failed') {
           useStore.getState().updateDeploymentStatus(
             d.id,
@@ -135,6 +151,7 @@ export function Dashboard({ initialImportOpen = false }: { initialImportOpen?: b
         !query ||
         d.repoName.toLowerCase().includes(query) ||
         d.id.toLowerCase().includes(query) ||
+        (d.aliasId && d.aliasId.toLowerCase().includes(query)) ||
         (d.url && d.url.toLowerCase().includes(query));
 
       if (!matchesQuery) return false;
@@ -166,42 +183,55 @@ export function Dashboard({ initialImportOpen = false }: { initialImportOpen?: b
   const handleRedeploy = async (deployment: Deployment) => {
     setRedeployingId(deployment.id);
     try {
-      const res = await fetch(`${API_BASE}/deploy`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          repoUrl: deployment.repoUrl,
-          rootDir: deployment.rootDir || '',
-          branch: deployment.branch || undefined,
-        }),
-      });
-
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Failed to redeploy');
-      }
-
-      const newId: string = data.id;
+      const result = await triggerRedeploy(deployment);
       addDeployment({
-        id: newId,
+        id: result.id,
         repoUrl: deployment.repoUrl,
         repoName: deployment.repoName,
         rootDir: deployment.rootDir,
         branch: deployment.branch,
+        aliasId: result.aliasId,
+        redeployOf: result.redeployOf,
         status: 'CLONING',
         createdAt: new Date().toISOString(),
         logs: [
-          `[System] Redeployment initiated — ID: ${newId}`,
+          `[System] Redeployment initiated — ID: ${result.id} (alias: ${result.aliasId})`,
           `[System] Connecting to live log stream...`,
         ],
       });
 
-      showToast(`Redeployment ${newId} started`, 'success');
-      navigate(`/deployments/${newId}`);
+      showToast(`Redeployment ${result.id} started`, 'success');
+      navigate(`/deployments/${result.id}`);
     } catch (err: any) {
       showToast(err.message || 'Failed to redeploy', 'error');
     } finally {
       setRedeployingId(null);
+    }
+  };
+
+  const handlePromoteOrRollback = async (
+    deployment: Deployment,
+    mode: 'rollback' | 'promote'
+  ) => {
+    setUpdatingAliasId(deployment.id);
+    try {
+      const aliasKey = deployment.aliasId || deployment.id;
+      const result = await promoteDeployment(deployment.id, aliasKey);
+      setAliasActive(result.aliasId, result.activeDeploymentId);
+      useStore.getState().updateDeploymentMeta(deployment.id, {
+        aliasId: result.aliasId,
+        url: result.url,
+      });
+      showToast(
+        mode === 'rollback'
+          ? `Rolled back ${result.aliasId} to ${deployment.id}`
+          : `Promoted ${deployment.id} to Production`,
+        'success'
+      );
+    } catch (err: any) {
+      showToast(err.message || 'Failed to switch active deployment', 'error');
+    } finally {
+      setUpdatingAliasId(null);
     }
   };
 
@@ -332,16 +362,27 @@ export function Dashboard({ initialImportOpen = false }: { initialImportOpen?: b
       ) : (
         <DeploymentTable
           deployments={filteredDeployments}
+          allDeployments={deployments}
+          activeByAlias={activeByAlias}
           redeployingId={redeployingId}
+          updatingAliasId={updatingAliasId}
           onOpen={(id) => navigate(`/deployments/${id}`)}
           onCopyUrl={(url) => void handleCopyUrl(url)}
           onRedeploy={(d) => void handleRedeploy(d)}
+          onPromote={(d, mode) => void handlePromoteOrRollback(d, mode)}
+          onAssignDomain={(d) => setAssignDomainTarget(d)}
           onRequestDelete={(d) => setDeleteTarget(d)}
         />
       )}
 
       {/* Import Git Repository Modal */}
       <ImportRepositoryModal open={importOpen} onClose={handleCloseImportModal} />
+
+      {/* Assign Domain Modal */}
+      <AssignDomainModal
+        deployment={assignDomainTarget}
+        onClose={() => setAssignDomainTarget(null)}
+      />
 
       {/* Delete Confirmation Dialog */}
       <ConfirmationDialog

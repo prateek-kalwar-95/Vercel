@@ -175,6 +175,7 @@ export function ImportRepositoryModal({ open, onClose }: ImportRepositoryModalPr
         repoName: displayName,
         rootDir: effectiveDir === '.' ? '' : effectiveDir,
         branch: branch.trim() || undefined,
+        aliasId: data.aliasId || id,
         status: 'CLONING',
         createdAt: new Date().toISOString(),
         logs: [

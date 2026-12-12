@@ -16,6 +16,9 @@ export interface Deployment {
   repoName: string;
   rootDir?: string;
   branch?: string;
+  aliasId?: string;
+  snapshotUrl?: string;
+  redeployOf?: string;
   status: DeploymentStatus;
   createdAt: string;
   duration?: number;
@@ -25,6 +28,7 @@ export interface Deployment {
 
 interface AppState {
   deployments: Deployment[];
+  activeByAlias: Record<string, string>;
   hasHydrated: boolean;
   setHasHydrated: (hydrated: boolean) => void;
   addDeployment: (deployment: Deployment) => void;
@@ -32,8 +36,11 @@ interface AppState {
     id: string,
     status: DeploymentStatus,
     log?: string,
-    url?: string
+    url?: string,
+    extra?: Partial<Deployment>
   ) => void;
+  updateDeploymentMeta: (id: string, meta: Partial<Deployment>) => void;
+  setAliasActive: (aliasId: string, deploymentId: string) => void;
   appendLog: (id: string, log: string) => void;
   setLogs: (id: string, logs: string[]) => void;
   setDeploymentUrl: (id: string, url: string) => void;
@@ -44,25 +51,40 @@ export const useStore = create<AppState>()(
   persist(
     (set) => ({
       deployments: [],
+      activeByAlias: {},
       hasHydrated: false,
       setHasHydrated: (hydrated) => set({ hasHydrated: hydrated }),
       addDeployment: (deployment) =>
         set((state) => ({
           deployments: [deployment, ...state.deployments],
         })),
-      updateDeploymentStatus: (id, status, log, url) =>
+      updateDeploymentStatus: (id, status, log, url, extra) =>
         set((state) => ({
           deployments: state.deployments.map((d) => {
             if (d.id === id) {
               return {
                 ...d,
+                ...extra,
                 status,
-                url: url || d.url,
+                url: url || extra?.url || d.url,
                 logs: log ? [...d.logs, log] : d.logs,
               };
             }
             return d;
           }),
+        })),
+      updateDeploymentMeta: (id, meta) =>
+        set((state) => ({
+          deployments: state.deployments.map((d) =>
+            d.id === id ? { ...d, ...meta } : d
+          ),
+        })),
+      setAliasActive: (aliasId, deploymentId) =>
+        set((state) => ({
+          activeByAlias: {
+            ...state.activeByAlias,
+            [aliasId]: deploymentId,
+          },
         })),
       appendLog: (id, log) =>
         set((state) => ({
@@ -89,7 +111,10 @@ export const useStore = create<AppState>()(
     }),
     {
       name: 'vercel-deployments',
-      partialize: (state) => ({ deployments: state.deployments }),
+      partialize: (state) => ({
+        deployments: state.deployments,
+        activeByAlias: state.activeByAlias,
+      }),
       onRehydrateStorage: () => (state) => {
         state?.setHasHydrated(true);
       },

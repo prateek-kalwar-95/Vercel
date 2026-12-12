@@ -18,6 +18,10 @@ export interface StatusPayload {
     status: string;
     error?: string;
     url?: string;
+    snapshotUrl?: string;
+    aliasId?: string;
+    activeDeploymentId?: string;
+    duration?: number;
     timestamp: string;
 }
 
@@ -56,13 +60,26 @@ export class DeploymentLogger {
         });
     }
 
-    async setStatus(status: string, extra?: { error?: string; url?: string }): Promise<void> {
+    async setStatus(
+        status: string,
+        extra?: {
+            error?: string;
+            url?: string;
+            snapshotUrl?: string;
+            aliasId?: string;
+            activeDeploymentId?: string;
+            duration?: number;
+        }
+    ): Promise<void> {
         await this.flush();
         await this.redis.hSet("status", this.deploymentId, status);
 
         const metaUpdate: Record<string, string> = { status };
         if (extra?.error) metaUpdate.error = extra.error;
         if (extra?.url) metaUpdate.url = extra.url;
+        if (extra?.snapshotUrl) metaUpdate.snapshotUrl = extra.snapshotUrl;
+        if (extra?.aliasId) metaUpdate.aliasId = extra.aliasId;
+        if (extra?.duration !== undefined) metaUpdate.duration = String(extra.duration);
         await this.redis.hSet(`deployment:${this.deploymentId}`, metaUpdate);
 
         const payload: StatusPayload = {
@@ -73,6 +90,10 @@ export class DeploymentLogger {
         };
         if (extra?.error) payload.error = extra.error;
         if (extra?.url) payload.url = extra.url;
+        if (extra?.snapshotUrl) payload.snapshotUrl = extra.snapshotUrl;
+        if (extra?.aliasId) payload.aliasId = extra.aliasId;
+        if (extra?.activeDeploymentId) payload.activeDeploymentId = extra.activeDeploymentId;
+        if (extra?.duration !== undefined) payload.duration = extra.duration;
 
         await this.redis.publish(`logs-channel:${this.deploymentId}`, JSON.stringify(payload));
     }

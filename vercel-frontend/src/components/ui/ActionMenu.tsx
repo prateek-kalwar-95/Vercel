@@ -8,6 +8,7 @@ export interface ActionMenuItem {
   onClick: () => void;
   variant?: 'default' | 'danger';
   disabled?: boolean;
+  dividerBefore?: boolean;
 }
 
 interface ActionMenuProps {
@@ -79,40 +80,44 @@ export function ActionMenu({
         <div
           role="menu"
           className={cn(
-            'absolute z-40 mt-1.5 w-48 rounded-[8px] border border-[#292929] bg-[#171717] py-1 shadow-xl focus:outline-none',
+            'absolute z-40 mt-1.5 w-52 rounded-[8px] border border-[#292929] bg-[#171717] py-1 shadow-xl focus:outline-none',
             align === 'right' ? 'right-0' : 'left-0'
           )}
         >
-          {items.map((item) => (
-            <button
-              key={item.label}
-              type="button"
-              role="menuitem"
-              disabled={item.disabled}
-              onClick={(e) => {
-                e.stopPropagation();
-                setOpen(false);
-                item.onClick();
-              }}
-              className={cn(
-                'flex w-full items-center gap-2.5 px-3 py-2 text-[13px] transition-colors duration-150 disabled:opacity-40 disabled:pointer-events-none text-left',
-                item.variant === 'danger'
-                  ? 'text-[#F87171] hover:bg-[#F87171]/10'
-                  : 'text-[#FAFAFA] hover:bg-[#1C1C1C]'
+          {items.map((item, idx) => (
+            <React.Fragment key={item.label}>
+              {item.dividerBefore && idx > 0 && (
+                <div className="my-1 border-t border-[#292929]" role="separator" />
               )}
-            >
-              {item.icon && (
-                <span
-                  className={cn(
-                    'shrink-0',
-                    item.variant === 'danger' ? 'text-[#F87171]' : 'text-[#A1A1AA]'
-                  )}
-                >
-                  {item.icon}
-                </span>
-              )}
-              <span>{item.label}</span>
-            </button>
+              <button
+                type="button"
+                role="menuitem"
+                disabled={item.disabled}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setOpen(false);
+                  item.onClick();
+                }}
+                className={cn(
+                  'flex w-full items-center justify-between gap-2.5 px-3 py-2 text-[13px] transition-colors duration-150 disabled:opacity-40 disabled:pointer-events-none text-left',
+                  item.variant === 'danger'
+                    ? 'text-[#F87171] hover:bg-[#F87171]/10'
+                    : 'text-[#FAFAFA] hover:bg-[#1C1C1C]'
+                )}
+              >
+                <span>{item.label}</span>
+                {item.icon && (
+                  <span
+                    className={cn(
+                      'shrink-0',
+                      item.variant === 'danger' ? 'text-[#F87171]' : 'text-[#A1A1AA]'
+                    )}
+                  >
+                    {item.icon}
+                  </span>
+                )}
+              </button>
+            </React.Fragment>
           ))}
         </div>
       )}
