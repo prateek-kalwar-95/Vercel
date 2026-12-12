@@ -5,7 +5,7 @@ import { useAppNavigation } from '../context/NavigationContext';
 import { Deployment, DeploymentStatus, useStore } from '../store/useStore';
 import { useToast } from '../store/useToast';
 import { API_BASE, getDeploymentUrl } from '../lib/config';
-import { promoteDeployment, triggerRedeploy } from '../lib/deploymentApi';
+import { deleteDeploymentRemote, promoteDeployment, triggerRedeploy } from '../lib/deploymentApi';
 import { Button } from '../components/ui/Button';
 import { ConfirmationDialog } from '../components/ui/ConfirmationDialog';
 import { SearchInput } from '../components/SearchInput';
@@ -56,6 +56,7 @@ export function Dashboard({ initialImportOpen = false }: { initialImportOpen?: b
   const [sortOrder, setSortOrder] = useState<SortOrder>('NEWEST');
   const [importOpen, setImportOpen] = useState(initialImportOpen);
   const [deleteTarget, setDeleteTarget] = useState<Deployment | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
   const [assignDomainTarget, setAssignDomainTarget] = useState<Deployment | null>(null);
   const [redeployingId, setRedeployingId] = useState<string | null>(null);
   const [updatingAliasId, setUpdatingAliasId] = useState<string | null>(null);
@@ -235,11 +236,22 @@ export function Dashboard({ initialImportOpen = false }: { initialImportOpen?: b
     }
   };
 
-  const handleConfirmDelete = () => {
-    if (!deleteTarget) return;
-    deleteDeployment(deleteTarget.id);
-    showToast(`Deleted deployment ${deleteTarget.id}`, 'info');
-    setDeleteTarget(null);
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget || isDeleting) return;
+    setIsDeleting(true);
+    try {
+      const result = await deleteDeploymentRemote(deleteTarget.id);
+      deleteDeployment(deleteTarget.id);
+      showToast(
+        `Deleted ${deleteTarget.id} (${result.deletedObjects} files removed)`,
+        'info'
+      );
+      setDeleteTarget(null);
+    } catch (err: any) {
+      showToast(err.message || 'Failed to delete deployment', 'error');
+    } finally {
+      setIsDeleting(false);
+    }
   };
 
   const handleCloseImportModal = () => {
@@ -390,11 +402,12 @@ export function Dashboard({ initialImportOpen = false }: { initialImportOpen?: b
         title="Delete deployment"
         description={
           deleteTarget
-            ? `Are you sure you want to remove "${deleteTarget.repoName}" (${deleteTarget.id}) from your dashboard? This action cannot be undone.`
+            ? `Are you sure you want to permanently delete "${deleteTarget.repoName}" (${deleteTarget.id})? This will remove its files from R2 storage and take down its snapshot URL.`
             : ''
         }
-        confirmLabel="Delete"
-        onConfirm={handleConfirmDelete}
+        confirmLabel={isDeleting ? 'Deleting...' : 'Delete'}
+        isLoading={isDeleting}
+        onConfirm={() => void handleConfirmDelete()}
         onCancel={() => setDeleteTarget(null)}
       />
     </div>

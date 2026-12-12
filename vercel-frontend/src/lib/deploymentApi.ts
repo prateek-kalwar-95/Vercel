@@ -72,3 +72,24 @@ export async function assignDeploymentDomain(
   }
   return data as AliasUpdateResult;
 }
+
+export interface DeleteDeploymentResult {
+  deleted: boolean;
+  id: string;
+  deletedObjects: number;
+  clearedAlias: string | null;
+}
+
+export async function deleteDeploymentRemote(
+  id: string
+): Promise<DeleteDeploymentResult> {
+  const res = await fetch(`${API_BASE}/deployments/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to delete deployment');
+  }
+  return data as DeleteDeploymentResult;
+}

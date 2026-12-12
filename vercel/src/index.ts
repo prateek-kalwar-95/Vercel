@@ -5,7 +5,7 @@ import fs from "fs";
 import path from "path";
 import { simpleGit } from "simple-git";
 import { createClient } from "redis";
-import { uploadFile } from "./aws.js";
+import { deleteS3Prefix, uploadFile } from "./aws.js";
 import { getAllFiles } from "./file.js";
 import { DeploymentLogger, type LogPayload, type StatusPayload } from "./logs.js";
 import {
@@ -592,6 +592,58 @@ app.post("/deployments/:id/domain", async (req, res) => {
     } catch (error) {
         const message = error instanceof Error ? error.message : "Failed to assign domain.";
         res.status(400).json({ error: message });
+    }
+});
+
+app.delete("/deployments/:id", async (req, res) => {
+    try {
+        const id = req.params.id?.trim();
+        if (!id) {
+            res.status(400).json({ error: "Missing deployment id." });
+            return;
+        }
+
+        const meta = await subscriber.hGetAll(`deployment:${id}`);
+        const aliasId = meta.aliasId || id;
+
+        const [deletedOutput, deletedDist, currentAliasTarget] = await Promise.all([
+            deleteS3Prefix(`output/${id}/`),
+            deleteS3Prefix(`dist/${id}/`),
+            subscriber.get(`alias:${aliasId}`),
+        ]);
+
+        let clearedAlias: string | null = null;
+        if (currentAliasTarget === id) {
+            await publisher.del(`alias:${aliasId}`);
+            clearedAlias = aliasId;
+        }
+
+        await Promise.all([
+            publisher.hDel("status", id),
+            publisher.del(`deployment:${id}`),
+            publisher.del(`logs:${id}`),
+        ]);
+
+        const activeClients = sseClients.get(id);
+        if (activeClients) {
+            for (const client of activeClients) {
+                writeSseEvent(client.res, "done", { status: "deleted" });
+                client.res.end();
+            }
+            sseClients.delete(id);
+            await pubsub.unsubscribe(`logs-channel:${id}`);
+        }
+
+        res.json({
+            deleted: true,
+            id,
+            deletedObjects: deletedOutput + deletedDist,
+            clearedAlias,
+        });
+    } catch (error) {
+        const message = error instanceof Error ? error.message : "Failed to delete deployment.";
+        console.error(`[Delete Error] ${req.params.id}:`, message);
+        res.status(500).json({ error: message });
     }
 });
 

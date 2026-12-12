@@ -105,9 +105,18 @@ export const useStore = create<AppState>()(
           ),
         })),
       deleteDeployment: (id) =>
-        set((state) => ({
-          deployments: state.deployments.filter((d) => d.id !== id),
-        })),
+        set((state) => {
+          const nextActive: Record<string, string> = {};
+          for (const [alias, activeId] of Object.entries(state.activeByAlias)) {
+            if (activeId !== id) {
+              nextActive[alias] = activeId;
+            }
+          }
+          return {
+            deployments: state.deployments.filter((d) => d.id !== id),
+            activeByAlias: nextActive,
+          };
+        }),
     }),
     {
       name: 'vercel-deployments',

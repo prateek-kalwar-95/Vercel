@@ -5,7 +5,7 @@ import { useAppNavigation } from '../context/NavigationContext';
 import { DeploymentStatus, useStore } from '../store/useStore';
 import { useToast } from '../store/useToast';
 import { API_BASE, getDeploymentUrl } from '../lib/config';
-import { promoteDeployment, triggerRedeploy } from '../lib/deploymentApi';
+import { deleteDeploymentRemote, promoteDeployment, triggerRedeploy } from '../lib/deploymentApi';
 import { ConfirmationDialog } from '../components/ui/ConfirmationDialog';
 import { AssignDomainModal } from '../components/AssignDomainModal';
 import { EmptyState } from '../components/EmptyState';
@@ -103,6 +103,7 @@ export function DeploymentDetail() {
   const [isStreaming, setIsStreaming] = useState(false);
   const [streamError, setStreamError] = useState<string | null>(null);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [isDeleting, setIsDeleting] = useState(false);
   const [assignDomainOpen, setAssignDomainOpen] = useState(false);
   const [lastActiveStatus, setLastActiveStatus] = useState<DeploymentStatus | null>(null);
 
@@ -284,12 +285,20 @@ export function DeploymentDetail() {
     }
   };
 
-  const handleConfirmDelete = () => {
-    if (!id) return;
-    deleteDeployment(id);
-    showToast(`Deleted deployment ${id}`, 'info');
-    setConfirmDeleteOpen(false);
-    goToDashboard();
+  const handleConfirmDelete = async () => {
+    if (!id || isDeleting) return;
+    setIsDeleting(true);
+    try {
+      const result = await deleteDeploymentRemote(id);
+      deleteDeployment(id);
+      showToast(`Deleted ${id} (${result.deletedObjects} files removed)`, 'info');
+      setConfirmDeleteOpen(false);
+      goToDashboard();
+    } catch (err: any) {
+      showToast(err.message || 'Failed to delete deployment', 'error');
+    } finally {
+      setIsDeleting(false);
+    }
   };
 
   if (!hasHydrated) {
@@ -390,9 +399,10 @@ export function DeploymentDetail() {
       <ConfirmationDialog
         open={confirmDeleteOpen}
         title="Delete deployment"
-        description={`Are you sure you want to remove "${deployment.repoName}" (${deployment.id}) from your dashboard? This action cannot be undone.`}
-        confirmLabel="Delete"
-        onConfirm={handleConfirmDelete}
+        description={`Are you sure you want to permanently delete "${deployment.repoName}" (${deployment.id})? This will remove its files from R2 storage and take down its snapshot URL.`}
+        confirmLabel={isDeleting ? 'Deleting...' : 'Delete'}
+        isLoading={isDeleting}
+        onConfirm={() => void handleConfirmDelete()}
         onCancel={() => setConfirmDeleteOpen(false)}
       />
     </div>
