@@ -1,10 +1,215 @@
-const MAX_len = 5;
+import fs from "fs";
+import path from "path";
 
-export function generateRandomId() {
+const MAX_LEN = 5;
+
+export function generateRandomId(): string {
     let ans = "";
     const subset = "1234567890qwertyuiopasdfghjklzxcvbnm";
-    for (let i = 0; i < MAX_len; i++) {
+    for (let i = 0; i < MAX_LEN; i++) {
         ans += subset[Math.floor(Math.random() * subset.length)];
     }
     return ans;
+}
+
+export interface ParsedRepoUrl {
+    cloneUrl: string;
+    branch?: string;
+    suggestedDir?: string;
+    owner?: string;
+    repo?: string;
+    isGitHub: boolean;
+}
+
+/**
+ * Normalizes a GitHub or Git URL.
+ * Supports full repo URLs as well as GitHub folder URLs like:
+ * https://github.com/user/repo/tree/main/frontend/
+ */
+export function parseRepoUrl(rawUrl: string): ParsedRepoUrl {
+    const trimmed = rawUrl.trim();
+    let parsed: URL;
+    try {
+        parsed = new URL(trimmed);
+    } catch {
+        throw new Error("Invalid repository URL format.");
+    }
+
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+        throw new Error("Only http and https repository URLs are supported.");
+    }
+
+    const hostname = parsed.hostname.toLowerCase();
+    const isGitHub = hostname === "github.com" || hostname === "www.github.com";
+
+    if (!isGitHub) {
+        return {
+            cloneUrl: trimmed.replace(/\/+$/, ""),
+            isGitHub: false,
+        };
+    }
+
+    const segments = parsed.pathname.split("/").filter(Boolean);
+    const owner = segments[0];
+    const rawRepo = segments[1];
+
+    if (!owner || !rawRepo) {
+        throw new Error("GitHub URL must include owner and repository name.");
+    }
+
+    const repo = rawRepo.replace(/\.git$/i, "");
+    const cloneUrl = `https://github.com/${owner}/${repo}.git`;
+
+    const result: ParsedRepoUrl = {
+        cloneUrl,
+        owner,
+        repo,
+        isGitHub: true,
+    };
+
+    // Handle /tree/<branch>/<optional-subpath...> or /blob/<branch>/...
+    if ((segments[2] === "tree" || segments[2] === "blob") && segments[3]) {
+        result.branch = segments[3];
+        const subSegments = segments.slice(4);
+        if (subSegments.length > 0) {
+            result.suggestedDir = subSegments.join("/").replace(/^\/+|\/+$/g, "");
+        }
+    }
+
+    return result;
+}
+
+export function normalizeRootDir(rootDir?: string): string {
+    if (!rootDir) return "";
+    const cleaned = rootDir.trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+    if (cleaned === "." || cleaned === "") return "";
+    if (cleaned.split("/").some((part) => part === "..")) {
+        throw new Error("Invalid root directory path.");
+    }
+    return cleaned;
+}
+
+export type ProjectKind = "frontend" | "backend" | "other";
+
+export interface DetectedProject {
+    dir: string;
+    name: string;
+    kind: ProjectKind;
+    framework: string;
+    hasBuildScript: boolean;
+    buildScript?: string;
+}
+
+interface PackageJsonShape {
+    name?: string;
+    scripts?: Record<string, string>;
+    dependencies?: Record<string, string>;
+    devDependencies?: Record<string, string>;
+    workspaces?: unknown;
+}
+
+export function classifyPackageJson(dir: string, pkg: PackageJsonShape): DetectedProject {
+    const deps = {
+        ...(pkg.dependencies || {}),
+        ...(pkg.devDependencies || {}),
+    };
+    const depNames = Object.keys(deps);
+    const buildScript = pkg.scripts?.build;
+    const hasBuildScript = Boolean(buildScript);
+
+    let framework = "Node / JavaScript";
+    let kind: ProjectKind = "other";
+
+    const has = (name: string) => depNames.includes(name);
+
+    if (has("vite")) {
+        framework = has("react") ? "React + Vite" : has("vue") ? "Vue + Vite" : "Vite";
+        kind = "frontend";
+    } else if (has("react-scripts")) {
+        framework = "Create React App";
+        kind = "frontend";
+    } else if (has("next")) {
+        framework = "Next.js";
+        kind = "frontend";
+    } else if (has("astro")) {
+        framework = "Astro";
+        kind = "frontend";
+    } else if (has("@angular/core")) {
+        framework = "Angular";
+        kind = "frontend";
+    } else if (has("svelte") || has("@sveltejs/kit")) {
+        framework = "Svelte";
+        kind = "frontend";
+    } else if (has("vue")) {
+        framework = "Vue";
+        kind = "frontend";
+    } else if (has("react") || has("react-dom")) {
+        framework = "React";
+        kind = "frontend";
+    } else if (
+        has("express") ||
+        has("fastify") ||
+        has("koa") ||
+        has("hono") ||
+        has("@nestjs/core") ||
+        has("socket.io")
+    ) {
+        framework = has("express")
+            ? "Express Backend"
+            : has("fastify")
+            ? "Fastify Backend"
+            : has("@nestjs/core")
+            ? "NestJS Backend"
+            : "Node Backend";
+        kind = "backend";
+    } else if (pkg.workspaces) {
+        framework = "Monorepo Root";
+        kind = "other";
+    }
+
+    const result: DetectedProject = {
+        dir: dir || ".",
+        name: pkg.name || (dir ? path.posix.basename(dir) : "root"),
+        kind,
+        framework,
+        hasBuildScript,
+    };
+
+    if (buildScript) {
+        result.buildScript = buildScript;
+    }
+
+    return result;
+}
+
+export function findPackageJsonDirs(rootPath: string, currentRel = ""): DetectedProject[] {
+    const results: DetectedProject[] = [];
+    const currentFull = currentRel ? path.join(rootPath, currentRel) : rootPath;
+    const pkgPath = path.join(currentFull, "package.json");
+
+    if (fs.existsSync(pkgPath)) {
+        try {
+            const raw = fs.readFileSync(pkgPath, "utf-8");
+            const pkg = JSON.parse(raw) as PackageJsonShape;
+            results.push(classifyPackageJson(currentRel, pkg));
+        } catch {
+            // Skip unreadable or invalid package.json
+        }
+    }
+
+    const entries = fs.readdirSync(currentFull, { withFileTypes: true });
+    for (const entry of entries) {
+        if (!entry.isDirectory()) continue;
+        if (entry.name === "node_modules" || entry.name === ".git" || entry.name === "dist" || entry.name === "build") {
+            continue;
+        }
+        // Limit depth to 3 levels to keep scanning fast
+        const depth = currentRel ? currentRel.split("/").length : 0;
+        if (depth >= 3) continue;
+
+        const nextRel = currentRel ? `${currentRel}/${entry.name}` : entry.name;
+        results.push(...findPackageJsonDirs(rootPath, nextRel));
+    }
+
+    return results;
 }

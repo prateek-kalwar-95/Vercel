@@ -1,217 +1,361 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { motion } from 'framer-motion';
-import { Search, Plus, ExternalLink, Clock, Calendar, Trash2, RotateCcw } from 'lucide-react';
-import { useStore } from '../store/useStore';
+import { AlertCircle, FolderGit2, Plus, RefreshCw, SearchX } from 'lucide-react';
+import { useAppNavigation } from '../context/NavigationContext';
+import { Deployment, DeploymentStatus, useStore } from '../store/useStore';
+import { useToast } from '../store/useToast';
 import { Button } from '../components/ui/Button';
-import { Input } from '../components/ui/Input';
-import { Badge } from '../components/ui/Badge';
-import { Card } from '../components/ui/Card';
+import { ConfirmationDialog } from '../components/ui/ConfirmationDialog';
+import { SearchInput } from '../components/SearchInput';
+import { FilterDropdown, FilterOption } from '../components/FilterDropdown';
+import { DeploymentTable } from '../components/DeploymentTable';
+import { DeploymentTableSkeleton } from '../components/SkeletonLoader';
+import { EmptyState } from '../components/EmptyState';
+import { ImportRepositoryModal } from '../components/ImportRepositoryModal';
 
-const API_BASE = 'http://localhost:3000';
+import { API_BASE, getDeploymentUrl } from '../lib/config';
 
-export function Dashboard() {
+type StatusFilter = 'ALL' | 'LIVE' | 'IN_PROGRESS' | 'QUEUED' | 'FAILED';
+type SortOrder = 'NEWEST' | 'OLDEST';
+
+const STATUS_OPTIONS: FilterOption<StatusFilter>[] = [
+  { value: 'ALL', label: 'All statuses' },
+  { value: 'LIVE', label: 'Live' },
+  { value: 'IN_PROGRESS', label: 'Building' },
+  { value: 'QUEUED', label: 'Queued' },
+  { value: 'FAILED', label: 'Failed' },
+];
+
+const SORT_OPTIONS: FilterOption<SortOrder>[] = [
+  { value: 'NEWEST', label: 'Newest first' },
+  { value: 'OLDEST', label: 'Oldest first' },
+];
+
+const IN_PROGRESS_STATUSES: DeploymentStatus[] = [
+  'CLONING',
+  'UPLOADING',
+  'BUILDING',
+  'DEPLOYING',
+];
+
+export function Dashboard({ initialImportOpen = false }: { initialImportOpen?: boolean }) {
   const deployments = useStore((state) => state.deployments);
+  const hasHydrated = useStore((state) => state.hasHydrated);
   const addDeployment = useStore((state) => state.addDeployment);
   const deleteDeployment = useStore((state) => state.deleteDeployment);
+  const showToast = useToast((state) => state.showToast);
+
   const navigate = useNavigate();
+  const { goToDashboard } = useAppNavigation();
+
   const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('ALL');
+  const [sortOrder, setSortOrder] = useState<SortOrder>('NEWEST');
+  const [importOpen, setImportOpen] = useState(initialImportOpen);
+  const [deleteTarget, setDeleteTarget] = useState<Deployment | null>(null);
   const [redeployingId, setRedeployingId] = useState<string | null>(null);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [isSyncing, setIsSyncing] = useState(false);
 
-  const filteredDeployments = deployments.filter(d => 
-    d.repoName.toLowerCase().includes(search.toLowerCase()) || 
-    d.id.toLowerCase().includes(search.toLowerCase())
-  );
+  useEffect(() => {
+    setImportOpen(initialImportOpen);
+  }, [initialImportOpen]);
 
-  const formatDate = (dateStr: string) => {
-    const date = new Date(dateStr);
-    return new Intl.DateTimeFormat('en-US', { 
-      month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' 
-    }).format(date);
+  const syncActiveDeployments = useCallback(async () => {
+    const active = useStore
+      .getState()
+      .deployments.filter((d) => d.status !== 'LIVE' && d.status !== 'FAILED');
+
+    if (active.length === 0) {
+      setSyncError(null);
+      return;
+    }
+
+    setIsSyncing(true);
+    try {
+      for (const d of active) {
+        const res = await fetch(`${API_BASE}/status?id=${encodeURIComponent(d.id)}`);
+        if (!res.ok) {
+          throw new Error(`Status check failed (${res.status})`);
+        }
+        const data = await res.json();
+        if (data.status === 'live') {
+          useStore.getState().updateDeploymentStatus(
+            d.id,
+            'LIVE',
+            `[System] Deployment completed successfully.`,
+            data.url || getDeploymentUrl(d.id)
+          );
+        } else if (data.status === 'failed') {
+          useStore.getState().updateDeploymentStatus(
+            d.id,
+            'FAILED',
+            data.error ? `[Error] ${data.error}` : `[Error] Deployment failed.`
+          );
+        } else if (data.status === 'building') {
+          useStore.getState().updateDeploymentStatus(d.id, 'BUILDING');
+        } else if (data.status === 'deploying') {
+          useStore.getState().updateDeploymentStatus(d.id, 'DEPLOYING');
+        } else if (data.status === 'queued') {
+          useStore.getState().updateDeploymentStatus(d.id, 'QUEUED');
+        } else if (data.status === 'uploading') {
+          useStore.getState().updateDeploymentStatus(d.id, 'UPLOADING');
+        }
+      }
+      setSyncError(null);
+    } catch (err: any) {
+      setSyncError(err.message || 'Unable to reach deployment API for status updates.');
+    } finally {
+      setIsSyncing(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    const hasActive = deployments.some(
+      (d) => d.status !== 'LIVE' && d.status !== 'FAILED'
+    );
+    if (!hasActive) {
+      setSyncError(null);
+      return;
+    }
+
+    void syncActiveDeployments();
+    const interval = setInterval(() => {
+      void syncActiveDeployments();
+    }, 3000);
+
+    return () => clearInterval(interval);
+  }, [deployments, syncActiveDeployments]);
+
+  const filteredDeployments = useMemo(() => {
+    const query = search.trim().toLowerCase();
+
+    const filtered = deployments.filter((d) => {
+      const matchesQuery =
+        !query ||
+        d.repoName.toLowerCase().includes(query) ||
+        d.id.toLowerCase().includes(query) ||
+        (d.url && d.url.toLowerCase().includes(query));
+
+      if (!matchesQuery) return false;
+
+      if (statusFilter === 'ALL') return true;
+      if (statusFilter === 'LIVE') return d.status === 'LIVE';
+      if (statusFilter === 'FAILED') return d.status === 'FAILED';
+      if (statusFilter === 'QUEUED') return d.status === 'QUEUED';
+      if (statusFilter === 'IN_PROGRESS') return IN_PROGRESS_STATUSES.includes(d.status);
+      return true;
+    });
+
+    return [...filtered].sort((a, b) => {
+      const timeA = new Date(a.createdAt).getTime();
+      const timeB = new Date(b.createdAt).getTime();
+      return sortOrder === 'NEWEST' ? timeB - timeA : timeA - timeB;
+    });
+  }, [deployments, search, statusFilter, sortOrder]);
+
+  const handleCopyUrl = async (url: string) => {
+    try {
+      await navigator.clipboard.writeText(url);
+      showToast('Copied URL to clipboard', 'success');
+    } catch {
+      showToast('Failed to copy URL', 'error');
+    }
   };
 
-  const handleRedeploy = async (e: React.MouseEvent, repoUrl: string) => {
-    e.stopPropagation();
-    setRedeployingId(repoUrl);
-
+  const handleRedeploy = async (deployment: Deployment) => {
+    setRedeployingId(deployment.id);
     try {
       const res = await fetch(`${API_BASE}/deploy`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ repoUrl }),
+        body: JSON.stringify({
+          repoUrl: deployment.repoUrl,
+          rootDir: deployment.rootDir || '',
+          branch: deployment.branch || undefined,
+        }),
       });
 
+      const data = await res.json();
       if (!res.ok) {
-        throw new Error('Failed to redeploy');
+        throw new Error(data.error || 'Failed to redeploy');
       }
 
-      const data = await res.json();
-      const id: string = data.id;
-
-      const repoName = repoUrl.split('/').pop()?.replace('.git', '') || 'unknown-repo';
-
+      const newId: string = data.id;
       addDeployment({
-        id,
-        repoUrl,
-        repoName,
-        status: 'QUEUED',
+        id: newId,
+        repoUrl: deployment.repoUrl,
+        repoName: deployment.repoName,
+        rootDir: deployment.rootDir,
+        branch: deployment.branch,
+        status: 'CLONING',
         createdAt: new Date().toISOString(),
         logs: [
-          `[System] Redeployment initiated — ID: ${id}`,
-          `[System] Repository queued for cloning and upload...`,
+          `[System] Redeployment initiated — ID: ${newId}`,
+          `[System] Connecting to live log stream...`,
         ],
       });
 
-      navigate(`/deployments/${id}`);
-    } catch (err) {
-      console.error(err);
-      alert('Failed to redeploy. Is the server running?');
+      showToast(`Redeployment ${newId} started`, 'success');
+      navigate(`/deployments/${newId}`);
+    } catch (err: any) {
+      showToast(err.message || 'Failed to redeploy', 'error');
     } finally {
       setRedeployingId(null);
     }
   };
 
-  const handleDelete = (e: React.MouseEvent, id: string) => {
-    e.stopPropagation();
-    if (window.confirm('Are you sure you want to delete this deployment?')) {
-      deleteDeployment(id);
+  const handleConfirmDelete = () => {
+    if (!deleteTarget) return;
+    deleteDeployment(deleteTarget.id);
+    showToast(`Deleted deployment ${deleteTarget.id}`, 'info');
+    setDeleteTarget(null);
+  };
+
+  const handleCloseImportModal = () => {
+    setImportOpen(false);
+    if (initialImportOpen) {
+      goToDashboard();
     }
   };
 
-  // Poll for active deployments
-  React.useEffect(() => {
-    const activeDeployments = deployments.filter(
-      (d) => d.status !== 'LIVE' && d.status !== 'FAILED'
-    );
-
-    if (activeDeployments.length === 0) return;
-
-    const interval = setInterval(async () => {
-      for (const d of activeDeployments) {
-        try {
-          const res = await fetch(`${API_BASE}/status?id=${d.id}`);
-          const data = await res.json();
-          if (data.status === 'success') {
-            useStore.getState().updateDeploymentStatus(
-              d.id, 
-              'LIVE', 
-              `[System] Deployment completed successfully.`, 
-              `http://${d.id}.prtk.in`
-            );
-          } else if (data.status === 'uploaded') {
-             useStore.getState().updateDeploymentStatus(d.id, 'UPLOADING');
-          }
-        } catch (err) {
-          console.error('Polling error:', err);
-        }
-      }
-    }, 3000);
-
-    return () => clearInterval(interval);
-  }, [deployments]);
+  const hasFilters = Boolean(search.trim()) || statusFilter !== 'ALL';
 
   return (
-    <div className="space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-500">
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-        <div>
-          <h1 className="text-3xl font-bold tracking-tight">Deployments</h1>
-          <p className="text-muted-foreground mt-1">Manage and view your project deployments.</p>
+    <div className="space-y-6">
+      {/* Header */}
+      <div className="flex items-center justify-between gap-4">
+        <div className="flex items-baseline gap-3">
+          <h1 className="text-[28px] sm:text-[32px] font-semibold tracking-[-0.025em] text-[#FAFAFA] leading-tight">
+            Deployments
+          </h1>
+          <span
+            aria-label={`${deployments.length} total deployments`}
+            className="text-[18px] sm:text-[20px] font-normal text-[#85858D] tabular-nums"
+          >
+            {deployments.length}
+          </span>
         </div>
-        <Button onClick={() => navigate('/new')} className="shrink-0 gap-2">
+
+        <Button
+          variant="primary"
+          size="md"
+          onClick={() => setImportOpen(true)}
+          className="gap-1.5 shrink-0"
+        >
           <Plus className="h-4 w-4" />
-          New Deployment
+          <span>New deployment</span>
         </Button>
       </div>
 
-      <div className="relative w-full md:w-96">
-        <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-        <Input 
-          placeholder="Search by project or ID..." 
-          className="pl-9"
+      {/* Search & Filters */}
+      <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+        <SearchInput
           value={search}
-          onChange={(e) => setSearch(e.target.value)}
+          onChange={setSearch}
+          placeholder="Search by project or ID..."
+          className="flex-1"
         />
+
+        <div className="grid grid-cols-2 sm:flex items-center gap-3 shrink-0">
+          <FilterDropdown
+            value={statusFilter}
+            options={STATUS_OPTIONS}
+            onChange={setStatusFilter}
+            ariaLabel="Filter deployments by status"
+            className="sm:w-[148px]"
+          />
+          <FilterDropdown
+            value={sortOrder}
+            options={SORT_OPTIONS}
+            onChange={setSortOrder}
+            ariaLabel="Sort deployments"
+            className="sm:w-[148px]"
+          />
+        </div>
       </div>
 
-      <div className="grid gap-4">
-        {filteredDeployments.length === 0 ? (
-          <div className="text-center py-12 text-muted-foreground border border-dashed border-border rounded-xl">
-            No deployments found.
+      {/* Real API Sync Error Banner */}
+      {syncError && (
+        <div
+          role="alert"
+          className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-[8px] border border-[#F87171]/30 bg-[#F87171]/10 px-4 py-3 text-[13px] text-[#F87171]"
+        >
+          <div className="flex items-center gap-2.5">
+            <AlertCircle className="h-4 w-4 shrink-0" />
+            <span>{syncError}</span>
           </div>
-        ) : (
-          filteredDeployments.map((deployment, index) => (
-            <motion.div
-              key={deployment.id}
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ delay: index * 0.05 }}
-              onClick={() => navigate(`/deployments/${deployment.id}`)}
-              className="group cursor-pointer"
-            >
-              <Card className="hover:border-foreground/20 transition-all duration-200 glass overflow-hidden">
-                <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between p-4 sm:p-6 gap-4">
-                  <div className="flex items-start gap-4">
-                    <div className="h-10 w-10 rounded-full bg-muted flex items-center justify-center shrink-0 border border-border">
-                      <span className="font-mono text-xs">{deployment.id.slice(0, 2)}</span>
-                    </div>
-                    <div>
-                      <h3 className="font-semibold text-lg flex items-center gap-2">
-                        {deployment.repoName}
-                        {deployment.url && (
-                          <a 
-                            href={deployment.url} 
-                            target="_blank" 
-                            rel="noreferrer" 
-                            onClick={(e) => e.stopPropagation()}
-                            className="text-muted-foreground hover:text-foreground"
-                          >
-                            <ExternalLink className="h-4 w-4" />
-                          </a>
-                        )}
-                      </h3>
-                      <div className="flex flex-wrap items-center gap-3 text-sm text-muted-foreground mt-1">
-                        <span className="font-mono text-xs">{deployment.id}</span>
-                        <span>•</span>
-                        <span className="flex items-center gap-1">
-                          <Calendar className="h-3 w-3" />
-                          {formatDate(deployment.createdAt)}
-                        </span>
-                        {deployment.duration && (
-                          <>
-                            <span>•</span>
-                            <span className="flex items-center gap-1">
-                              <Clock className="h-3 w-3" />
-                              {deployment.duration}s
-                            </span>
-                          </>
-                        )}
-                      </div>
-                      {deployment.status === 'LIVE' && deployment.url && (
-                        <div className="mt-2 flex items-center gap-2">
-                          <span className="flex h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
-                          <a 
-                            href={deployment.url} 
-                            target="_blank" 
-                            rel="noreferrer" 
-                            onClick={(e) => e.stopPropagation()}
-                            className="text-xs font-mono text-emerald-400 hover:text-emerald-300 hover:underline"
-                          >
-                            {deployment.url.replace('http://', '').replace('https://', '')}
-                          </a>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                  
-                  <div className="flex items-center gap-2">
-                    <Badge status={deployment.status} />
-                  </div>
-                </div>
-              </Card>
-            </motion.div>
-          ))
-        )}
-      </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => void syncActiveDeployments()}
+            isLoading={isSyncing}
+            className="gap-1.5 shrink-0 border-[#F87171]/30 text-[#FAFAFA]"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            Retry
+          </Button>
+        </div>
+      )}
+
+      {/* Listing / Skeleton / Empty States */}
+      {!hasHydrated ? (
+        <DeploymentTableSkeleton rows={4} />
+      ) : deployments.length === 0 ? (
+        <EmptyState
+          icon={<FolderGit2 className="h-5 w-5" />}
+          title="No deployments yet"
+          description="Import a GitHub repository to build and deploy your first static project."
+          actionLabel="New deployment"
+          onAction={() => setImportOpen(true)}
+        />
+      ) : filteredDeployments.length === 0 ? (
+        <EmptyState
+          icon={<SearchX className="h-5 w-5" />}
+          title="No matching deployments"
+          description={
+            hasFilters
+              ? 'No deployments match your current search or status filter.'
+              : 'No deployments found.'
+          }
+          actionLabel={hasFilters ? 'Clear filters' : undefined}
+          onAction={
+            hasFilters
+              ? () => {
+                  setSearch('');
+                  setStatusFilter('ALL');
+                }
+              : undefined
+          }
+        />
+      ) : (
+        <DeploymentTable
+          deployments={filteredDeployments}
+          redeployingId={redeployingId}
+          onOpen={(id) => navigate(`/deployments/${id}`)}
+          onCopyUrl={(url) => void handleCopyUrl(url)}
+          onRedeploy={(d) => void handleRedeploy(d)}
+          onRequestDelete={(d) => setDeleteTarget(d)}
+        />
+      )}
+
+      {/* Import Git Repository Modal */}
+      <ImportRepositoryModal open={importOpen} onClose={handleCloseImportModal} />
+
+      {/* Delete Confirmation Dialog */}
+      <ConfirmationDialog
+        open={Boolean(deleteTarget)}
+        title="Delete deployment"
+        description={
+          deleteTarget
+            ? `Are you sure you want to remove "${deleteTarget.repoName}" (${deleteTarget.id}) from your dashboard? This action cannot be undone.`
+            : ''
+        }
+        confirmLabel="Delete"
+        onConfirm={handleConfirmDelete}
+        onCancel={() => setDeleteTarget(null)}
+      />
     </div>
   );
 }

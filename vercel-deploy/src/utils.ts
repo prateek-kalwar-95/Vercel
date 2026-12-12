@@ -1,22 +1,88 @@
-import { exec, spawn } from "node:child_process";
-import path from "path";
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
 
+interface PackageJsonScripts {
+    scripts?: Record<string, string>;
+}
 
-// dist/output/build-id
-export function buildProject(id: string) {
-    return new Promise((resolve) => {
-        const child = exec(`cd ${path.join(process.cwd(), `dist/output/${id}`)} && npm install && npm run build`)
+export type LogCallback = (stream: "stdout" | "stderr", chunk: string) => void;
 
-        child.stdout?.on('data', function (data) {
-            console.log('stdout: ' + data);
-        });
-        child.stderr?.on('data', function (data) {
-            console.log('stderr: ' + data);
-        });
-
-        child.on('close', function (code) {
-            resolve("")
+function runCommand(command: string, cwd: string, onLog?: LogCallback): Promise<void> {
+    return new Promise((resolve, reject) => {
+        const child = spawn(command, {
+            cwd,
+            shell: true,
         });
 
-    })
+        let stderrTail = "";
+
+        child.stdout?.on("data", (data) => {
+            const text = String(data);
+            console.log(`stdout: ${text}`);
+            onLog?.("stdout", text);
+        });
+
+        child.stderr?.on("data", (data) => {
+            const text = String(data);
+            console.log(`stderr: ${text}`);
+            stderrTail = (stderrTail + text).slice(-1500);
+            onLog?.("stderr", text);
+        });
+
+        child.on("error", (err) => {
+            reject(err);
+        });
+
+        child.on("close", (code) => {
+            if (code === 0) {
+                resolve();
+            } else {
+                reject(
+                    new Error(
+                        `Build command exited with code ${code ?? "unknown"}.${
+                            stderrTail ? ` Details: ${stderrTail.trim()}` : ""
+                        }`
+                    )
+                );
+            }
+        });
+    });
+}
+
+export async function buildProject(
+    id: string,
+    rootDir = "",
+    onLog?: LogCallback
+): Promise<void> {
+    const projectPath = rootDir
+        ? path.join(process.cwd(), "dist", "output", id, rootDir)
+        : path.join(process.cwd(), "dist", "output", id);
+
+    if (!fs.existsSync(projectPath)) {
+        throw new Error(`Project directory not found: ${rootDir || "."}`);
+    }
+
+    const pkgJsonPath = path.join(projectPath, "package.json");
+    if (!fs.existsSync(pkgJsonPath)) {
+        const indexHtmlPath = path.join(projectPath, "index.html");
+        if (fs.existsSync(indexHtmlPath)) {
+            onLog?.("stdout", `Plain static site detected in ${rootDir || "."}; skipping npm build.`);
+            return;
+        }
+        throw new Error(`No package.json or index.html found in ${rootDir || "."}.`);
+    }
+
+    const pkg = JSON.parse(fs.readFileSync(pkgJsonPath, "utf-8")) as PackageJsonScripts;
+    if (!pkg.scripts?.build) {
+        const indexHtmlPath = path.join(projectPath, "index.html");
+        if (fs.existsSync(indexHtmlPath)) {
+            onLog?.("stdout", `No build script in ${rootDir || "."}; serving static files.`);
+            return;
+        }
+        throw new Error(`No "build" script found in ${rootDir ? `${rootDir}/package.json` : "package.json"}.`);
+    }
+
+    onLog?.("stdout", `Running "npm install && npm run build" in ${rootDir || "."}...`);
+    await runCommand("npm install && npm run build", projectPath, onLog);
 }

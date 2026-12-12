@@ -50,6 +50,8 @@ app.get(/(.*)/, async (req, res) => {
     }
 });
 
-app.listen(3001, () => {
-    console.log("Server started on port 3001");
+const PORT = Number(process.env.PORT) || 3001;
+
+app.listen(PORT, () => {
+    console.log(`Server started on port ${PORT}`);
 });

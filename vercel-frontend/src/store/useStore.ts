@@ -1,12 +1,21 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 
-export type DeploymentStatus = 'QUEUED' | 'CLONING' | 'UPLOADING' | 'BUILDING' | 'DEPLOYING' | 'LIVE' | 'FAILED';
+export type DeploymentStatus =
+  | 'QUEUED'
+  | 'CLONING'
+  | 'UPLOADING'
+  | 'BUILDING'
+  | 'DEPLOYING'
+  | 'LIVE'
+  | 'FAILED';
 
 export interface Deployment {
   id: string;
   repoUrl: string;
   repoName: string;
+  rootDir?: string;
+  branch?: string;
   status: DeploymentStatus;
   createdAt: string;
   duration?: number;
@@ -16,9 +25,17 @@ export interface Deployment {
 
 interface AppState {
   deployments: Deployment[];
+  hasHydrated: boolean;
+  setHasHydrated: (hydrated: boolean) => void;
   addDeployment: (deployment: Deployment) => void;
-  updateDeploymentStatus: (id: string, status: DeploymentStatus, log?: string, url?: string) => void;
+  updateDeploymentStatus: (
+    id: string,
+    status: DeploymentStatus,
+    log?: string,
+    url?: string
+  ) => void;
   appendLog: (id: string, log: string) => void;
+  setLogs: (id: string, logs: string[]) => void;
   setDeploymentUrl: (id: string, url: string) => void;
   deleteDeployment: (id: string) => void;
 }
@@ -27,6 +44,8 @@ export const useStore = create<AppState>()(
   persist(
     (set) => ({
       deployments: [],
+      hasHydrated: false,
+      setHasHydrated: (hydrated) => set({ hasHydrated: hydrated }),
       addDeployment: (deployment) =>
         set((state) => ({
           deployments: [deployment, ...state.deployments],
@@ -51,6 +70,12 @@ export const useStore = create<AppState>()(
             d.id === id ? { ...d, logs: [...d.logs, log] } : d
           ),
         })),
+      setLogs: (id, logs) =>
+        set((state) => ({
+          deployments: state.deployments.map((d) =>
+            d.id === id ? { ...d, logs } : d
+          ),
+        })),
       setDeploymentUrl: (id, url) =>
         set((state) => ({
           deployments: state.deployments.map((d) =>
@@ -64,6 +89,10 @@ export const useStore = create<AppState>()(
     }),
     {
       name: 'vercel-deployments',
+      partialize: (state) => ({ deployments: state.deployments }),
+      onRehydrateStorage: () => (state) => {
+        state?.setHasHydrated(true);
+      },
     }
   )
 );

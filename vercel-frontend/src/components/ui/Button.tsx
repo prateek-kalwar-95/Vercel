@@ -1,8 +1,8 @@
 import React from 'react';
-import { cn } from '../../lib/utils';
 import { Loader2 } from 'lucide-react';
+import { cn } from '../../lib/utils';
 
-interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
+export interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: 'primary' | 'secondary' | 'ghost' | 'outline' | 'danger';
   size?: 'sm' | 'md' | 'lg';
   isLoading?: boolean;
@@ -11,17 +11,22 @@ interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
 export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
   ({ className, variant = 'primary', size = 'md', isLoading, children, disabled, ...props }, ref) => {
     const variants = {
-      primary: 'bg-primary text-primary-foreground hover:bg-primary/90 shadow-sm',
-      secondary: 'bg-muted text-foreground hover:bg-muted/80',
-      ghost: 'hover:bg-muted text-foreground',
-      outline: 'border border-border hover:bg-muted text-foreground',
-      danger: 'bg-red-500/10 text-red-500 hover:bg-red-500/20 border border-red-500/20'
+      primary:
+        'bg-[#FAFAFA] text-[#0A0A0A] hover:bg-[#E4E4E7] border border-transparent',
+      secondary:
+        'bg-[#171717] text-[#FAFAFA] hover:bg-[#1C1C1C] border border-[#292929] hover:border-[#404040]',
+      ghost:
+        'bg-transparent text-[#A1A1AA] hover:text-[#FAFAFA] hover:bg-[#1C1C1C]',
+      outline:
+        'bg-[#111111] border border-[#292929] text-[#FAFAFA] hover:bg-[#1C1C1C] hover:border-[#404040]',
+      danger:
+        'bg-[#F87171]/10 text-[#F87171] border border-[#F87171]/30 hover:bg-[#F87171]/20',
     };
 
     const sizes = {
-      sm: 'h-8 px-3 text-xs',
-      md: 'h-10 px-4 py-2 text-sm',
-      lg: 'h-12 px-8 text-base'
+      sm: 'h-8 px-3 text-[13px]',
+      md: 'h-9 px-3.5 text-[13px]',
+      lg: 'h-10 px-4 text-sm',
     };
 
     return (
@@ -29,14 +34,14 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
         ref={ref}
         disabled={disabled || isLoading}
         className={cn(
-          'inline-flex items-center justify-center rounded-md font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent disabled:pointer-events-none disabled:opacity-50',
+          'inline-flex items-center justify-center rounded-[8px] font-medium transition-all duration-150 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6] focus-visible:ring-offset-2 focus-visible:ring-offset-[#0A0A0A] disabled:pointer-events-none disabled:opacity-45 select-none',
           variants[variant],
           sizes[size],
           className
         )}
         {...props}
       >
-        {isLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+        {isLoading && <Loader2 className="mr-2 h-3.5 w-3.5 animate-spin shrink-0" />}
         {children}
       </button>
     );

@@ -1,16 +1,22 @@
 import fs from "fs";
 import path from "path";
-export const getAllFiles = (folderPath: string) => {
 
-    const allFilesAndFolders: string[] = [];
+const IGNORED_DIRS = new Set([".git", "node_modules"]);
 
-    fs.readdirSync(folderPath).forEach(file => {
-        const fullPath = path.join(folderPath, file);
-        if (fs.statSync(fullPath).isDirectory()) {
-            allFilesAndFolders.push(...getAllFiles(fullPath));
+export const getAllFiles = (folderPath: string): string[] => {
+    const allFiles: string[] = [];
+
+    fs.readdirSync(folderPath, { withFileTypes: true }).forEach((entry) => {
+        if (IGNORED_DIRS.has(entry.name)) {
+            return;
+        }
+        const fullPath = path.join(folderPath, entry.name);
+        if (entry.isDirectory()) {
+            allFiles.push(...getAllFiles(fullPath));
         } else {
-            allFilesAndFolders.push(fullPath);
+            allFiles.push(fullPath);
         }
     });
-    return allFilesAndFolders;
-}
+
+    return allFiles;
+};

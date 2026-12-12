@@ -3,13 +3,60 @@
 @tailwind utilities;
 
 @layer base {
+  html {
+    color-scheme: dark;
+    background-color: #0A0A0A;
+    color: #FAFAFA;
+  }
+
   body {
-    @apply bg-background text-foreground antialiased selection:bg-accent/30;
+    background-color: #0A0A0A;
+    color: #FAFAFA;
+    font-family: 'Geist', Inter, -apple-system, BlinkMacSystemFont, sans-serif;
+    font-size: 14px;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    overflow-x: hidden;
+  }
+
+  ::selection {
+    background-color: rgba(59, 130, 246, 0.28);
+    color: #FAFAFA;
   }
 }
 
-@layer utilities {
-  .glass {
-    @apply bg-card/60 backdrop-blur-md border border-border;
+/* Custom thin dark scrollbars */
+.dark-scrollbar::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.dark-scrollbar::-webkit-scrollbar-track {
+  background: #0A0A0A;
+}
+
+.dark-scrollbar::-webkit-scrollbar-thumb {
+  background: #292929;
+  border-radius: 9999px;
+  border: 2px solid #0A0A0A;
+}
+
+.dark-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: #404040;
+}
+
+.dark-scrollbar {
+  scrollbar-width: thin;
+  scrollbar-color: #292929 #0A0A0A;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }

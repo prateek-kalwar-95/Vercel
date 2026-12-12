@@ -1,6 +1,6 @@
 {
-  "short_name": "Acme Deploy",
-  "name": "Acme Deployment Platform",
+  "short_name": "Pushport",
+  "name": "Pushport Deployment Platform",
   "icons": [
     {
       "src": "favicon.svg",
