@@ -151,6 +151,31 @@ function extractToken(req: express.Request): string | null {
     return null;
 }
 
+async function authorizeDeploymentAccess(
+    req: express.Request,
+    meta: Record<string, string>
+): Promise<{ allowed: boolean; statusCode: number; error: string }> {
+    if (!meta.userId) {
+        return { allowed: true, statusCode: 200, error: "" };
+    }
+    const user = await verifyAccessToken(extractToken(req));
+    if (!user) {
+        return {
+            allowed: false,
+            statusCode: 401,
+            error: "Sign in required to access this deployment.",
+        };
+    }
+    if (meta.userId !== user.id) {
+        return {
+            allowed: false,
+            statusCode: 403,
+            error: "You do not own this deployment.",
+        };
+    }
+    return { allowed: true, statusCode: 200, error: "" };
+}
+
 async function checkRateLimit(
     key: string,
     maxRequests: number,
@@ -1116,6 +1141,13 @@ app.get("/logs/:id/stream", async (req, res) => {
         return;
     }
 
+    const initialMeta = await subscriber.hGetAll(`deployment:${id}`);
+    const access = await authorizeDeploymentAccess(req, initialMeta);
+    if (!access.allowed) {
+        res.status(access.statusCode).json({ error: access.error });
+        return;
+    }
+
     res.setHeader("Content-Type", "text/event-stream");
     res.setHeader("Cache-Control", "no-cache, no-transform");
     res.setHeader("Connection", "keep-alive");
@@ -1227,6 +1259,12 @@ app.get("/status", async (req, res) => {
         subscriber.hGet("status", id),
         subscriber.hGetAll(`deployment:${id}`),
     ]);
+
+    const access = await authorizeDeploymentAccess(req, meta);
+    if (!access.allowed) {
+        res.status(access.statusCode).json({ error: access.error });
+        return;
+    }
 
     const aliasId = meta.aliasId || id;
     const activeDeploymentId = await subscriber.get(`alias:${aliasId}`);
@@ -1388,16 +1426,10 @@ app.delete("/deployments/:id", async (req, res) => {
         }
 
         const meta = await subscriber.hGetAll(`deployment:${id}`);
-        if (meta.userId) {
-            const user = await verifyAccessToken(extractToken(req));
-            if (!user) {
-                res.status(401).json({ error: "Sign in required to delete this deployment." });
-                return;
-            }
-            if (meta.userId !== user.id) {
-                res.status(403).json({ error: "You do not own this deployment." });
-                return;
-            }
+        const access = await authorizeDeploymentAccess(req, meta);
+        if (!access.allowed) {
+            res.status(access.statusCode).json({ error: access.error });
+            return;
         }
 
         const { deletedObjects, clearedAlias } = await purgeDeployment(id);

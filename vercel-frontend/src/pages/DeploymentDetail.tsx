@@ -239,7 +239,7 @@ export function DeploymentDetail() {
       setIsStreaming(false);
       eventSource?.close();
     };
-  }, [id, deployment?.id, appendLog, setAliasActive, setLogs, updateStatus]);
+  }, [id, deployment?.id, user?.id, appendLog, setAliasActive, setLogs, updateStatus]);
 
   const handleCopyUrl = async (url: string) => {
     try {

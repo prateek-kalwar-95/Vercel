@@ -6,6 +6,7 @@ import { useAppNavigation } from '../context/NavigationContext';
 import { Deployment, DeploymentStatus, useStore } from '../store/useStore';
 import { useToast } from '../store/useToast';
 import { API_BASE, getDeploymentUrl } from '../lib/config';
+import { getAuthHeaders } from '../lib/supabase';
 import { deleteDeploymentRemote, promoteDeployment, triggerRedeploy } from '../lib/deploymentApi';
 import { Button } from '../components/ui/Button';
 import { ConfirmationDialog } from '../components/ui/ConfirmationDialog';
@@ -82,8 +83,11 @@ export function Dashboard({ initialImportOpen = false }: { initialImportOpen?: b
 
     setIsSyncing(true);
     try {
+      const authHeaders = await getAuthHeaders();
       for (const d of active) {
-        const res = await fetch(`${API_BASE}/status?id=${encodeURIComponent(d.id)}`);
+        const res = await fetch(`${API_BASE}/status?id=${encodeURIComponent(d.id)}`, {
+          headers: authHeaders,
+        });
         if (!res.ok) {
           throw new Error(`Status check failed (${res.status})`);
         }
