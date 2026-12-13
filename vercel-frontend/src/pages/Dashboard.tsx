@@ -226,7 +226,8 @@ export function Dashboard({ initialImportOpen = false }: { initialImportOpen?: b
 
   const handlePromoteOrRollback = async (
     deployment: Deployment,
-    mode: 'rollback' | 'promote'
+    mode: 'rollback' | 'promote',
+    targetAliasId?: string
   ) => {
     if (!user) {
       showToast('Sign in to unlock Instant Rollback and Promote', 'info');
@@ -235,7 +236,7 @@ export function Dashboard({ initialImportOpen = false }: { initialImportOpen?: b
     }
     setUpdatingAliasId(deployment.id);
     try {
-      const aliasKey = deployment.aliasId || deployment.id;
+      const aliasKey = targetAliasId || deployment.aliasId || deployment.id;
       const result = await promoteDeployment(deployment.id, aliasKey);
       setAliasActive(result.aliasId, result.activeDeploymentId);
       useStore.getState().updateDeploymentMeta(deployment.id, {
@@ -467,7 +468,9 @@ export function Dashboard({ initialImportOpen = false }: { initialImportOpen?: b
           onOpen={(id) => navigate(`/deployments/${id}`)}
           onCopyUrl={(url) => void handleCopyUrl(url)}
           onRedeploy={(d) => void handleRedeploy(d)}
-          onPromote={(d, mode) => void handlePromoteOrRollback(d, mode)}
+          onPromote={(d, mode, targetAliasId) =>
+            void handlePromoteOrRollback(d, mode, targetAliasId)
+          }
           onAssignDomain={(d) => {
             if (!user) {
               showToast('Sign in to assign custom domains', 'info');

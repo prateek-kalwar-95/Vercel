@@ -1,12 +1,14 @@
 import React from 'react';
 import {
   ArrowUpCircle,
+  ChevronDown,
   Clock,
   Code2,
   Copy,
   ExternalLink,
   Eye,
   Globe,
+  Layers,
   RotateCcw,
   Trash2,
 } from 'lucide-react';
@@ -23,6 +25,9 @@ interface DeploymentRowProps {
   isOlderThanActive: boolean;
   isRedeploying?: boolean;
   isUpdatingAlias?: boolean;
+  buildCount?: number;
+  isExpanded?: boolean;
+  onToggleExpand?: () => void;
   onOpen: (id: string) => void;
   onCopyUrl: (url: string) => void;
   onRedeploy: (deployment: Deployment) => void;
@@ -48,6 +53,9 @@ export function DeploymentRow({
   isOlderThanActive,
   isRedeploying = false,
   isUpdatingAlias = false,
+  buildCount = 1,
+  isExpanded = false,
+  onToggleExpand,
   onOpen,
   onCopyUrl,
   onRedeploy,
@@ -168,6 +176,30 @@ export function DeploymentRow({
                 <span className="inline-flex items-center gap-1 rounded-full border border-[#3B82F6]/30 bg-[#3B82F6]/10 px-2 py-0.5 text-[11px] font-medium text-[#3B82F6] shrink-0">
                   Production
                 </span>
+              )}
+              {buildCount > 1 && onToggleExpand && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onToggleExpand();
+                  }}
+                  aria-expanded={isExpanded}
+                  title={isExpanded ? 'Hide build history' : 'Show all builds & rollback options'}
+                  className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors shrink-0 ${
+                    isExpanded
+                      ? 'border-[#FAFAFA]/40 bg-[#1C1C1C] text-[#FAFAFA]'
+                      : 'border-[#292929] bg-[#171717] text-[#A1A1AA] hover:border-[#404040] hover:text-[#FAFAFA]'
+                  }`}
+                >
+                  <Layers className="h-2.5 w-2.5" />
+                  <span>{buildCount} builds</span>
+                  <ChevronDown
+                    className={`h-3 w-3 transition-transform duration-150 ${
+                      isExpanded ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
               )}
               {ttlText && (
                 <span className="inline-flex items-center gap-1 rounded-full border border-[#292929] bg-[#171717] px-2 py-0.5 text-[11px] font-mono text-[#A1A1AA] shrink-0">
