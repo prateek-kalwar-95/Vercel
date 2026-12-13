@@ -1,10 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { AlertCircle, FolderGit2 } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
 import { useAppNavigation } from '../context/NavigationContext';
 import { DeploymentStatus, useStore } from '../store/useStore';
 import { useToast } from '../store/useToast';
 import { API_BASE, getDeploymentUrl } from '../lib/config';
+import { getAccessToken } from '../lib/supabase';
 import { deleteDeploymentRemote, promoteDeployment, triggerRedeploy } from '../lib/deploymentApi';
 import { ConfirmationDialog } from '../components/ui/ConfirmationDialog';
 import { AssignDomainModal } from '../components/AssignDomainModal';
@@ -30,6 +32,7 @@ interface StreamInitEvent {
   aliasId?: string;
   activeDeploymentId?: string | null;
   redeployOf?: string | null;
+  expiresAt?: string | null;
   duration?: number | null;
   error?: string | null;
   url?: string | null;
@@ -83,6 +86,7 @@ export function DeploymentDetail() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const { goToDashboard } = useAppNavigation();
+  const { user, openAuthModal } = useAuth();
 
   const hasHydrated = useStore((state) => state.hasHydrated);
   const deployments = useStore((state) => state.deployments);
@@ -117,107 +121,123 @@ export function DeploymentDetail() {
   useEffect(() => {
     if (!id || !deployment?.id) return;
 
-    const eventSource = new EventSource(`${API_BASE}/logs/${id}/stream`);
-    setIsStreaming(true);
-    setStreamError(null);
+    let closed = false;
+    let eventSource: EventSource | null = null;
 
-    eventSource.onopen = () => {
-      setStreamError(null);
+    const connect = async () => {
+      const token = await getAccessToken();
+      if (closed) return;
+
+      const streamUrl = token
+        ? `${API_BASE}/logs/${id}/stream?token=${encodeURIComponent(token)}`
+        : `${API_BASE}/logs/${id}/stream`;
+
+      eventSource = new EventSource(streamUrl);
       setIsStreaming(true);
-    };
-
-    eventSource.addEventListener('init', (event) => {
       setStreamError(null);
-      try {
-        const data = JSON.parse((event as MessageEvent).data) as StreamInitEvent;
-        const uiStatus = mapApiStatus(data.status);
-        const aliasKey = data.aliasId || id;
-        const deployUrl =
-          uiStatus === 'LIVE' ? data.url || getDeploymentUrl(aliasKey) : undefined;
 
-        if (uiStatus !== 'FAILED') {
-          setLastActiveStatus(uiStatus);
+      eventSource.onopen = () => {
+        setStreamError(null);
+        setIsStreaming(true);
+      };
+
+      eventSource.addEventListener('init', (event) => {
+        setStreamError(null);
+        try {
+          const data = JSON.parse((event as MessageEvent).data) as StreamInitEvent;
+          const uiStatus = mapApiStatus(data.status);
+          const aliasKey = data.aliasId || id;
+          const deployUrl =
+            uiStatus === 'LIVE' ? data.url || getDeploymentUrl(aliasKey) : undefined;
+
+          if (uiStatus !== 'FAILED') {
+            setLastActiveStatus(uiStatus);
+          }
+
+          updateStatus(id, uiStatus, undefined, deployUrl, {
+            aliasId: aliasKey,
+            snapshotUrl: data.snapshotUrl || getDeploymentUrl(id),
+            redeployOf: data.redeployOf || undefined,
+            expiresAt: data.expiresAt ?? undefined,
+            duration: typeof data.duration === 'number' ? data.duration : undefined,
+          });
+
+          if (data.activeDeploymentId) {
+            setAliasActive(aliasKey, data.activeDeploymentId);
+          } else if (uiStatus === 'LIVE') {
+            setAliasActive(aliasKey, id);
+          }
+
+          if (Array.isArray(data.logs) && data.logs.length > 0) {
+            setLogs(id, data.logs.map(formatLogEntry));
+          }
+
+          if (uiStatus === 'LIVE' || uiStatus === 'FAILED') {
+            setIsStreaming(false);
+            eventSource?.close();
+          }
+        } catch (err) {
+          console.error('[SSE init parse error]', err);
         }
+      });
 
-        updateStatus(id, uiStatus, undefined, deployUrl, {
-          aliasId: aliasKey,
-          snapshotUrl: data.snapshotUrl || getDeploymentUrl(id),
-          redeployOf: data.redeployOf || undefined,
-          duration: typeof data.duration === 'number' ? data.duration : undefined,
-        });
-
-        if (data.activeDeploymentId) {
-          setAliasActive(aliasKey, data.activeDeploymentId);
-        } else if (uiStatus === 'LIVE') {
-          setAliasActive(aliasKey, id);
+      eventSource.addEventListener('log', (event) => {
+        try {
+          const entry = JSON.parse((event as MessageEvent).data) as StreamLogEntry;
+          appendLog(id, formatLogEntry(entry));
+        } catch (err) {
+          console.error('[SSE log parse error]', err);
         }
+      });
 
-        if (Array.isArray(data.logs) && data.logs.length > 0) {
-          setLogs(id, data.logs.map(formatLogEntry));
+      eventSource.addEventListener('status', (event) => {
+        try {
+          const data = JSON.parse((event as MessageEvent).data) as StreamStatusEvent;
+          const uiStatus = mapApiStatus(data.status);
+          const aliasKey = data.aliasId || id;
+          const deployUrl =
+            uiStatus === 'LIVE' ? data.url || getDeploymentUrl(aliasKey) : undefined;
+
+          if (uiStatus !== 'FAILED') {
+            setLastActiveStatus(uiStatus);
+          }
+
+          updateStatus(id, uiStatus, undefined, deployUrl, {
+            aliasId: aliasKey,
+            snapshotUrl: data.snapshotUrl || getDeploymentUrl(id),
+            duration: typeof data.duration === 'number' ? data.duration : undefined,
+          });
+
+          if (data.activeDeploymentId) {
+            setAliasActive(aliasKey, data.activeDeploymentId);
+          } else if (uiStatus === 'LIVE') {
+            setAliasActive(aliasKey, id);
+          }
+        } catch (err) {
+          console.error('[SSE status parse error]', err);
         }
+      });
 
-        if (uiStatus === 'LIVE' || uiStatus === 'FAILED') {
-          setIsStreaming(false);
-          eventSource.close();
-        }
-      } catch (err) {
-        console.error('[SSE init parse error]', err);
-      }
-    });
-
-    eventSource.addEventListener('log', (event) => {
-      try {
-        const entry = JSON.parse((event as MessageEvent).data) as StreamLogEntry;
-        appendLog(id, formatLogEntry(entry));
-      } catch (err) {
-        console.error('[SSE log parse error]', err);
-      }
-    });
-
-    eventSource.addEventListener('status', (event) => {
-      try {
-        const data = JSON.parse((event as MessageEvent).data) as StreamStatusEvent;
-        const uiStatus = mapApiStatus(data.status);
-        const aliasKey = data.aliasId || id;
-        const deployUrl =
-          uiStatus === 'LIVE' ? data.url || getDeploymentUrl(aliasKey) : undefined;
-
-        if (uiStatus !== 'FAILED') {
-          setLastActiveStatus(uiStatus);
-        }
-
-        updateStatus(id, uiStatus, undefined, deployUrl, {
-          aliasId: aliasKey,
-          snapshotUrl: data.snapshotUrl || getDeploymentUrl(id),
-          duration: typeof data.duration === 'number' ? data.duration : undefined,
-        });
-
-        if (data.activeDeploymentId) {
-          setAliasActive(aliasKey, data.activeDeploymentId);
-        } else if (uiStatus === 'LIVE') {
-          setAliasActive(aliasKey, id);
-        }
-      } catch (err) {
-        console.error('[SSE status parse error]', err);
-      }
-    });
-
-    eventSource.addEventListener('done', () => {
-      setIsStreaming(false);
-      eventSource.close();
-    });
-
-    eventSource.onerror = () => {
-      if (eventSource.readyState === EventSource.CLOSED) {
+      eventSource.addEventListener('done', () => {
         setIsStreaming(false);
-      } else {
-        setStreamError('Live log stream disconnected. Attempting to reconnect...');
-      }
+        eventSource?.close();
+      });
+
+      eventSource.onerror = () => {
+        if (eventSource?.readyState === EventSource.CLOSED) {
+          setIsStreaming(false);
+        } else {
+          setStreamError('Live log stream disconnected. Attempting to reconnect...');
+        }
+      };
     };
+
+    void connect();
 
     return () => {
+      closed = true;
       setIsStreaming(false);
-      eventSource.close();
+      eventSource?.close();
     };
   }, [id, deployment?.id, appendLog, setAliasActive, setLogs, updateStatus]);
 
@@ -238,12 +258,14 @@ export function DeploymentDetail() {
       const result = await triggerRedeploy(deployment);
       addDeployment({
         id: result.id,
+        userId: user?.id || null,
         repoUrl: deployment.repoUrl,
         repoName: deployment.repoName,
         rootDir: deployment.rootDir,
         branch: deployment.branch,
         aliasId: result.aliasId,
         redeployOf: result.redeployOf,
+        expiresAt: result.expiresAt || null,
         status: 'CLONING',
         createdAt: new Date().toISOString(),
         logs: [
@@ -263,6 +285,11 @@ export function DeploymentDetail() {
 
   const handlePromoteOrRollback = async (mode: 'rollback' | 'promote') => {
     if (!deployment) return;
+    if (!user) {
+      showToast('Sign in to unlock Instant Rollback and Promote', 'info');
+      openAuthModal('signin');
+      return;
+    }
     setIsUpdatingAlias(true);
     try {
       const aliasKey = deployment.aliasId || deployment.id;
@@ -359,7 +386,14 @@ export function DeploymentDetail() {
         onCopyUrl={(url) => void handleCopyUrl(url)}
         onRedeploy={() => void handleRedeploy()}
         onPromote={(mode) => void handlePromoteOrRollback(mode)}
-        onAssignDomain={() => setAssignDomainOpen(true)}
+        onAssignDomain={() => {
+          if (!user) {
+            showToast('Sign in to assign custom domains', 'info');
+            openAuthModal('signin');
+            return;
+          }
+          setAssignDomainOpen(true);
+        }}
         onRequestDelete={() => setConfirmDeleteOpen(true)}
       />
 

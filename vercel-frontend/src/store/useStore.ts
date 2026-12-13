@@ -12,6 +12,7 @@ export type DeploymentStatus =
 
 export interface Deployment {
   id: string;
+  userId?: string | null;
   repoUrl: string;
   repoName: string;
   rootDir?: string;
@@ -19,6 +20,7 @@ export interface Deployment {
   aliasId?: string;
   snapshotUrl?: string;
   redeployOf?: string;
+  expiresAt?: string | null;
   status: DeploymentStatus;
   createdAt: string;
   duration?: number;
@@ -41,6 +43,11 @@ interface AppState {
   ) => void;
   updateDeploymentMeta: (id: string, meta: Partial<Deployment>) => void;
   setAliasActive: (aliasId: string, deploymentId: string) => void;
+  syncCloudDeployments: (
+    cloudDeployments: Deployment[],
+    cloudAliases: Record<string, string>
+  ) => void;
+  clearOwnedDeployments: () => void;
   appendLog: (id: string, log: string) => void;
   setLogs: (id: string, logs: string[]) => void;
   setDeploymentUrl: (id: string, url: string) => void;
@@ -85,6 +92,41 @@ export const useStore = create<AppState>()(
             ...state.activeByAlias,
             [aliasId]: deploymentId,
           },
+        })),
+      syncCloudDeployments: (cloudDeployments, cloudAliases) =>
+        set((state) => {
+          const existingById = new Map(state.deployments.map((d) => [d.id, d]));
+          const cloudIds = new Set(cloudDeployments.map((d) => d.id));
+
+          const mergedCloud = cloudDeployments.map((cd) => {
+            const local = existingById.get(cd.id);
+            return {
+              ...cd,
+              logs: local?.logs && local.logs.length > 0 ? local.logs : cd.logs,
+            };
+          });
+
+          // Keep any active guest deployments in local state alongside cloud deployments
+          const guestOnly = state.deployments.filter(
+            (d) => !d.userId && !cloudIds.has(d.id)
+          );
+
+          const merged = [...mergedCloud, ...guestOnly].sort(
+            (a, b) =>
+              new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+          );
+
+          return {
+            deployments: merged,
+            activeByAlias: {
+              ...state.activeByAlias,
+              ...cloudAliases,
+            },
+          };
+        }),
+      clearOwnedDeployments: () =>
+        set((state) => ({
+          deployments: state.deployments.filter((d) => !d.userId),
         })),
       appendLog: (id, log) =>
         set((state) => ({

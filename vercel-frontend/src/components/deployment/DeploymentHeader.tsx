@@ -4,6 +4,7 @@ import {
   ArrowUpCircle,
   ArrowUpRight,
   Check,
+  Clock,
   Code2,
   Copy,
   ExternalLink,
@@ -11,6 +12,7 @@ import {
   RotateCcw,
   Trash2,
 } from 'lucide-react';
+import { formatRemainingTtl } from '../../lib/deploymentApi';
 import { useAppNavigation } from '../../context/NavigationContext';
 import { Deployment } from '../../store/useStore';
 import { DeploymentStatus } from '../DeploymentStatus';
@@ -50,6 +52,7 @@ export function DeploymentHeader({
     ? deployment.url.replace(/^https?:\/\//, '')
     : null;
   const canSwitchAlias = isLive && !isActiveProduction;
+  const ttlText = formatRemainingTtl(deployment.expiresAt);
 
   const handleCopy = () => {
     if (!deployment.url) return;
@@ -152,6 +155,12 @@ export function DeploymentHeader({
             {isActiveProduction && (
               <span className="inline-flex items-center rounded-full border border-[#3B82F6]/30 bg-[#3B82F6]/10 px-2.5 py-0.5 text-[11px] font-medium text-[#3B82F6]">
                 Production
+              </span>
+            )}
+            {ttlText && (
+              <span className="inline-flex items-center gap-1 rounded-full border border-[#292929] bg-[#171717] px-2.5 py-0.5 text-[11px] font-mono text-[#A1A1AA]">
+                <Clock className="h-3 w-3 text-[#FBBF24]" />
+                Guest · {ttlText}
               </span>
             )}
           </div>

@@ -4,6 +4,7 @@ import path from "path";
 import { createClient } from "redis";
 import { copyFinalDist, downloads3Folder } from "./aws.js";
 import { DeploymentLogger } from "./logs.js";
+import { updateWorkerDeployment, upsertWorkerAlias } from "./supabase.js";
 import { buildProject } from "./utils.js";
 
 dotenv.config();
@@ -34,8 +35,10 @@ async function main() {
             const meta = await publisher.hGetAll(`deployment:${id}`);
             const rootDir = meta.rootDir || "";
             const aliasId = meta.aliasId || id;
+            const userId = meta.userId || null;
 
             await logger.setStatus("building");
+            await updateWorkerDeployment(id, { status: "building" });
             logger.log("system", `Worker picked up build job for ${id} (rootDir: ${rootDir || "."}).`);
             logger.log("system", `Downloading source files from S3...`);
             await logger.flush();
@@ -49,6 +52,7 @@ async function main() {
             await logger.flush();
 
             await logger.setStatus("deploying");
+            await updateWorkerDeployment(id, { status: "deploying" });
             logger.log("system", `Build succeeded. Uploading static artifacts to S3...`);
             await logger.flush();
 
@@ -56,6 +60,7 @@ async function main() {
 
             // Atomically point alias:<aliasId> to this build only after all artifacts succeed
             await publisher.set(`alias:${aliasId}`, id);
+            await upsertWorkerAlias(aliasId, id, userId);
 
             const durationSec = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
             const deployUrl = `${deployProtocol}://${aliasId}.${deployBaseDomain}`;
@@ -72,6 +77,13 @@ async function main() {
                 activeDeploymentId: id,
                 duration: durationSec,
             });
+            await updateWorkerDeployment(id, {
+                status: "live",
+                url: deployUrl,
+                snapshot_url: snapshotUrl,
+                alias_id: aliasId,
+                duration: durationSec,
+            });
             console.log(
                 `[Worker] Deployment ${id} (alias: ${aliasId}, dir: ${rootDir || "."}) is live in ${durationSec}s.`
             );
@@ -80,6 +92,7 @@ async function main() {
             console.error(`[Worker Error] Deployment ${id} failed:`, message);
             logger.log("stderr", `Build failed: ${message}`);
             await logger.setStatus("failed", { error: message });
+            await updateWorkerDeployment(id, { status: "failed", error: message });
         } finally {
             fs.rmSync(localWorkDir, { recursive: true, force: true });
         }

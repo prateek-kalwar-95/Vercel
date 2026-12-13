@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { AlertCircle, ArrowRight, Link as LinkIcon, Search, X } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
 import { useStore } from '../store/useStore';
 import { useToast } from '../store/useToast';
 import { Button } from './ui/Button';
@@ -8,6 +9,7 @@ import { Input } from './ui/Input';
 import { DetectedProject, RepositorySelector } from './RepositorySelector';
 
 import { API_BASE } from '../lib/config';
+import { getAuthHeaders } from '../lib/supabase';
 
 interface InspectResponse {
   cloneUrl: string;
@@ -55,6 +57,7 @@ export function ImportRepositoryModal({ open, onClose }: ImportRepositoryModalPr
   const inputRef = useRef<HTMLInputElement>(null);
   const navigate = useNavigate();
   const location = useLocation();
+  const { user } = useAuth();
   const addDeployment = useStore((state) => state.addDeployment);
   const showToast = useToast((state) => state.showToast);
 
@@ -148,9 +151,13 @@ export function ImportRepositoryModal({ open, onClose }: ImportRepositoryModalPr
     setApiError(null);
 
     try {
+      const authHeaders = await getAuthHeaders();
       const res = await fetch(`${API_BASE}/deploy`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...authHeaders,
+        },
         body: JSON.stringify({
           repoUrl: targetUrl,
           rootDir: effectiveDir === '.' ? '' : effectiveDir,
@@ -171,11 +178,13 @@ export function ImportRepositoryModal({ open, onClose }: ImportRepositoryModalPr
 
       addDeployment({
         id,
+        userId: user?.id || null,
         repoUrl: cleanUrl,
         repoName: displayName,
         rootDir: effectiveDir === '.' ? '' : effectiveDir,
         branch: branch.trim() || undefined,
         aliasId: data.aliasId || id,
+        expiresAt: data.expiresAt || null,
         status: 'CLONING',
         createdAt: new Date().toISOString(),
         logs: [
@@ -347,15 +356,19 @@ export function ImportRepositoryModal({ open, onClose }: ImportRepositoryModalPr
           </div>
 
           {/* Footer */}
-          <div className="flex items-center justify-end gap-2.5 px-5 sm:px-6 py-4 border-t border-[#292929] bg-[#0A0A0A]/50 shrink-0">
-            <Button
-              type="button"
-              variant="ghost"
-              onClick={onClose}
-              disabled={isInspecting || isDeploying}
-            >
-              Cancel
-            </Button>
+          <div className="flex flex-wrap items-center justify-between gap-2.5 px-5 sm:px-6 py-4 border-t border-[#292929] bg-[#0A0A0A]/50 shrink-0">
+            <span className="text-[12px] text-[#85858D]">
+              {user ? 'Saved to your account' : 'Guest deploy · auto-deletes after 6 hours'}
+            </span>
+            <div className="flex items-center gap-2.5 ml-auto">
+              <Button
+                type="button"
+                variant="ghost"
+                onClick={onClose}
+                disabled={isInspecting || isDeploying}
+              >
+                Cancel
+              </Button>
 
             {!inspectResult ? (
               <Button
@@ -391,6 +404,7 @@ export function ImportRepositoryModal({ open, onClose }: ImportRepositoryModalPr
                 )}
               </Button>
             )}
+            </div>
           </div>
         </form>
       </div>

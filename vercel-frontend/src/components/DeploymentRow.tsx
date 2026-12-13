@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   ArrowUpCircle,
+  Clock,
   Code2,
   Copy,
   ExternalLink,
@@ -9,6 +10,7 @@ import {
   RotateCcw,
   Trash2,
 } from 'lucide-react';
+import { formatRemainingTtl } from '../lib/deploymentApi';
 import { Deployment } from '../store/useStore';
 import { ProjectIcon } from './ProjectIcon';
 import { DeploymentStatus } from './DeploymentStatus';
@@ -57,6 +59,7 @@ export function DeploymentRow({
     ? deployment.url.replace(/^https?:\/\//, '')
     : null;
   const canSwitchAlias = isLive && !isActiveProduction;
+  const ttlText = formatRemainingTtl(deployment.expiresAt);
 
   const menuItems: ActionMenuItem[] = [
     ...(canSwitchAlias
@@ -152,6 +155,12 @@ export function DeploymentRow({
               {isActiveProduction && (
                 <span className="inline-flex items-center gap-1 rounded-full border border-[#3B82F6]/30 bg-[#3B82F6]/10 px-2 py-0.5 text-[11px] font-medium text-[#3B82F6] shrink-0">
                   Production
+                </span>
+              )}
+              {ttlText && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-[#292929] bg-[#171717] px-2 py-0.5 text-[11px] font-mono text-[#A1A1AA] shrink-0">
+                  <Clock className="h-2.5 w-2.5 text-[#FBBF24]" />
+                  {ttlText}
                 </span>
               )}
             </div>

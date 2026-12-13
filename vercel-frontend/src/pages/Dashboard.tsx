@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { AlertCircle, FolderGit2, Plus, RefreshCw, SearchX } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
 import { useAppNavigation } from '../context/NavigationContext';
 import { Deployment, DeploymentStatus, useStore } from '../store/useStore';
 import { useToast } from '../store/useToast';
@@ -50,6 +51,7 @@ export function Dashboard({ initialImportOpen = false }: { initialImportOpen?: b
 
   const navigate = useNavigate();
   const { goToDashboard } = useAppNavigation();
+  const { user, openAuthModal } = useAuth();
 
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('ALL');
@@ -147,7 +149,11 @@ export function Dashboard({ initialImportOpen = false }: { initialImportOpen?: b
   const filteredDeployments = useMemo(() => {
     const query = search.trim().toLowerCase();
 
-    const filtered = deployments.filter((d) => {
+      const filtered = deployments.filter((d) => {
+      if (d.expiresAt && new Date(d.expiresAt).getTime() <= Date.now()) {
+        return false;
+      }
+
       const matchesQuery =
         !query ||
         d.repoName.toLowerCase().includes(query) ||
@@ -187,12 +193,14 @@ export function Dashboard({ initialImportOpen = false }: { initialImportOpen?: b
       const result = await triggerRedeploy(deployment);
       addDeployment({
         id: result.id,
+        userId: user?.id || null,
         repoUrl: deployment.repoUrl,
         repoName: deployment.repoName,
         rootDir: deployment.rootDir,
         branch: deployment.branch,
         aliasId: result.aliasId,
         redeployOf: result.redeployOf,
+        expiresAt: result.expiresAt || null,
         status: 'CLONING',
         createdAt: new Date().toISOString(),
         logs: [
@@ -214,6 +222,11 @@ export function Dashboard({ initialImportOpen = false }: { initialImportOpen?: b
     deployment: Deployment,
     mode: 'rollback' | 'promote'
   ) => {
+    if (!user) {
+      showToast('Sign in to unlock Instant Rollback and Promote', 'info');
+      openAuthModal('signin');
+      return;
+    }
     setUpdatingAliasId(deployment.id);
     try {
       const aliasKey = deployment.aliasId || deployment.id;
@@ -289,6 +302,27 @@ export function Dashboard({ initialImportOpen = false }: { initialImportOpen?: b
           <span>New deployment</span>
         </Button>
       </div>
+
+      {/* Guest 6-Hour Notice */}
+      {!user && (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-[8px] border border-[#292929] bg-[#111111] px-4 py-3 text-[13px]">
+          <span className="text-[#A1A1AA]">
+            <strong className="text-[#FAFAFA] font-medium">Guest mode:</strong> deployments stay
+            live for <span className="text-[#FBBF24] font-medium">6 hours</span> and then
+            auto-delete. Sign in for permanent hosting, Instant Rollback, Promote, and Custom
+            Domains.
+          </span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => openAuthModal('signup')}
+            className="shrink-0"
+          >
+            Sign up free
+          </Button>
+        </div>
+      )}
 
       {/* Search & Filters */}
       <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
@@ -382,7 +416,14 @@ export function Dashboard({ initialImportOpen = false }: { initialImportOpen?: b
           onCopyUrl={(url) => void handleCopyUrl(url)}
           onRedeploy={(d) => void handleRedeploy(d)}
           onPromote={(d, mode) => void handlePromoteOrRollback(d, mode)}
-          onAssignDomain={(d) => setAssignDomainTarget(d)}
+          onAssignDomain={(d) => {
+            if (!user) {
+              showToast('Sign in to assign custom domains', 'info');
+              openAuthModal('signin');
+              return;
+            }
+            setAssignDomainTarget(d);
+          }}
           onRequestDelete={(d) => setDeleteTarget(d)}
         />
       )}

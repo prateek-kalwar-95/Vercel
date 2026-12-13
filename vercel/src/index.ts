@@ -9,6 +9,15 @@ import { deleteS3Prefix, uploadFile } from "./aws.js";
 import { getAllFiles } from "./file.js";
 import { DeploymentLogger, type LogPayload, type StatusPayload } from "./logs.js";
 import {
+    deleteActiveAliasRecord,
+    deleteDeploymentRecord,
+    fetchUserDeployments,
+    insertDeploymentRecord,
+    updateDeploymentRecord,
+    upsertActiveAliasRecord,
+    verifyAccessToken,
+} from "./supabase.js";
+import {
     classifyPackageJson,
     findPackageJsonDirs,
     generateRandomId,
@@ -19,6 +28,9 @@ import {
 } from "./utils.js";
 
 dotenv.config();
+
+const GUEST_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours max for anonymous guest deployments
+const CLEANUP_INTERVAL_MS = 60 * 1000;
 
 const redisUrl = process.env.REDIS_URL || "redis://127.0.0.1:6379";
 
@@ -43,6 +55,37 @@ const deployBaseDomain = process.env.DEPLOY_BASE_DOMAIN || "localhost:3001";
 
 function buildDeployUrl(subdomain: string): string {
     return `${deployProtocol}://${subdomain}.${deployBaseDomain}`;
+}
+
+function getClientIp(req: express.Request): string {
+    const forwarded = req.headers["x-forwarded-for"];
+    if (typeof forwarded === "string" && forwarded.length > 0) {
+        return forwarded.split(",")[0]?.trim() || "unknown";
+    }
+    return req.ip || req.socket.remoteAddress || "unknown";
+}
+
+function extractToken(req: express.Request): string | null {
+    const authHeader = req.headers.authorization;
+    if (authHeader && authHeader.startsWith("Bearer ")) {
+        return authHeader.slice(7).trim();
+    }
+    if (typeof req.query.token === "string" && req.query.token.trim()) {
+        return req.query.token.trim();
+    }
+    return null;
+}
+
+async function checkRateLimit(
+    key: string,
+    maxRequests: number,
+    windowSeconds: number
+): Promise<boolean> {
+    const count = await publisher.incr(key);
+    if (count === 1) {
+        await publisher.expire(key, windowSeconds);
+    }
+    return count <= maxRequests;
 }
 
 const app = express();
@@ -111,6 +154,74 @@ async function removeSseClient(deploymentId: string, entry: SseClientEntry): Pro
         await pubsub.unsubscribe(`logs-channel:${deploymentId}`);
     }
 }
+
+async function purgeDeployment(
+    id: string,
+    options: { markExpiredInDb?: boolean } = {}
+): Promise<{ deletedObjects: number; clearedAlias: string | null }> {
+    const meta = await subscriber.hGetAll(`deployment:${id}`);
+    const aliasId = meta.aliasId || id;
+
+    const [deletedOutput, deletedDist, currentAliasTarget] = await Promise.all([
+        deleteS3Prefix(`output/${id}/`),
+        deleteS3Prefix(`dist/${id}/`),
+        subscriber.get(`alias:${aliasId}`),
+    ]);
+
+    let clearedAlias: string | null = null;
+    if (currentAliasTarget === id) {
+        await publisher.del(`alias:${aliasId}`);
+        await deleteActiveAliasRecord(aliasId);
+        clearedAlias = aliasId;
+    }
+
+    await Promise.all([
+        publisher.hDel("status", id),
+        publisher.del(`deployment:${id}`),
+        publisher.del(`logs:${id}`),
+        publisher.zRem("expiring-deployments", id),
+    ]);
+
+    if (options.markExpiredInDb) {
+        await updateDeploymentRecord(id, { status: "expired" });
+    } else {
+        await deleteDeploymentRecord(id);
+    }
+
+    const activeClients = sseClients.get(id);
+    if (activeClients) {
+        for (const client of activeClients) {
+            writeSseEvent(client.res, "done", {
+                status: options.markExpiredInDb ? "expired" : "deleted",
+            });
+            client.res.end();
+        }
+        sseClients.delete(id);
+        await pubsub.unsubscribe(`logs-channel:${id}`);
+    }
+
+    return {
+        deletedObjects: deletedOutput + deletedDist,
+        clearedAlias,
+    };
+}
+
+async function cleanupExpiredDeployments(): Promise<void> {
+    try {
+        const now = Date.now();
+        const expiredIds = await subscriber.zRangeByScore("expiring-deployments", 0, now);
+        for (const id of expiredIds) {
+            console.log(`[TTL Cleanup] Expiring guest deployment ${id}`);
+            await purgeDeployment(id, { markExpiredInDb: true });
+        }
+    } catch (error) {
+        console.error("[TTL Cleanup Error]", error);
+    }
+}
+
+setInterval(() => {
+    void cleanupExpiredDeployments();
+}, CLEANUP_INTERVAL_MS);
 
 interface GitHubTreeItem {
     path: string;
@@ -201,8 +312,25 @@ function sortProjects(projects: DetectedProject[]): DetectedProject[] {
     });
 }
 
+app.get("/deployments", async (req, res) => {
+    const user = await verifyAccessToken(extractToken(req));
+    if (!user) {
+        res.status(401).json({ error: "Sign in to load your saved deployments." });
+        return;
+    }
+
+    const result = await fetchUserDeployments(user.id);
+    res.json(result);
+});
+
 app.post("/inspect", async (req, res) => {
     try {
+        const allowed = await checkRateLimit(`ratelimit:inspect:${getClientIp(req)}`, 30, 60);
+        if (!allowed) {
+            res.status(429).json({ error: "Too many inspection requests. Try again in a minute." });
+            return;
+        }
+
         const rawRepoUrl = req.body?.repoUrl;
         if (typeof rawRepoUrl !== "string" || !rawRepoUrl.trim()) {
             res.status(400).json({ error: "Repository URL is required." });
@@ -280,10 +408,12 @@ async function runIngestionPipeline(
             const errMsg = `Selected directory "${rootDir || "."}" was not found in repository.`;
             logger.log("stderr", errMsg);
             await logger.setStatus("failed", { error: errMsg });
+            await updateDeploymentRecord(projectId, { status: "failed", error: errMsg });
             return;
         }
 
         await logger.setStatus("uploading");
+        await updateDeploymentRecord(projectId, { status: "uploading" });
         const files = getAllFiles(folderPath);
         logger.log("system", `Clone complete. Uploading ${files.length} source files to S3...`);
 
@@ -299,12 +429,14 @@ async function runIngestionPipeline(
             `Source uploaded. Queuing for build worker (target directory: ${rootDir || "."}).`
         );
         await logger.setStatus("queued");
+        await updateDeploymentRecord(projectId, { status: "queued" });
         await publisher.lPush("build-queue", projectId);
     } catch (error) {
         const message = error instanceof Error ? error.message : "Deployment failed during ingestion.";
         console.error(`[Deploy Error] ${projectId}:`, message);
         logger.log("stderr", `Ingestion failed: ${message}`);
         await logger.setStatus("failed", { error: message });
+        await updateDeploymentRecord(projectId, { status: "failed", error: message });
     } finally {
         fs.rmSync(folderPath, { recursive: true, force: true });
     }
@@ -318,6 +450,23 @@ app.post("/deploy", async (req, res) => {
     }
 
     try {
+        const user = await verifyAccessToken(extractToken(req));
+        const isGuest = !user;
+
+        if (isGuest) {
+            const allowed = await checkRateLimit(
+                `ratelimit:deploy:guest:${getClientIp(req)}`,
+                5,
+                60 * 60
+            );
+            if (!allowed) {
+                res.status(429).json({
+                    error: "Guest limit reached (5 deployments/hour). Sign in for higher limits and permanent hosting.",
+                });
+                return;
+            }
+        }
+
         const parsed = parseRepoUrl(rawRepoUrl);
         const requestedDir = typeof req.body?.rootDir === "string" ? req.body.rootDir : parsed.suggestedDir;
         const rootDir = normalizeRootDir(requestedDir);
@@ -334,6 +483,15 @@ app.post("/deploy", async (req, res) => {
         const redeployOf =
             typeof req.body?.redeployOf === "string" ? req.body.redeployOf.trim() : "";
 
+        const expiresAtMs = isGuest ? Date.now() + GUEST_TTL_MS : null;
+        const expiresAtIso = expiresAtMs ? new Date(expiresAtMs).toISOString() : null;
+
+        const cleanRepoName = parsed.cloneUrl
+            .replace(/\.git$/i, "")
+            .split("/")
+            .pop() || "unknown-repo";
+        const displayName = rootDir ? `${cleanRepoName}/${rootDir}` : cleanRepoName;
+
         await publisher.hSet("status", projectId, "cloning");
         await publisher.hSet(`deployment:${projectId}`, {
             repoUrl: parsed.cloneUrl,
@@ -341,7 +499,29 @@ app.post("/deploy", async (req, res) => {
             branch: branch || "",
             aliasId: rawAlias,
             redeployOf,
+            userId: user?.id || "",
+            expiresAt: expiresAtIso || "",
             status: "cloning",
+        });
+
+        if (expiresAtMs) {
+            await publisher.zAdd("expiring-deployments", {
+                score: expiresAtMs,
+                value: projectId,
+            });
+        }
+
+        await insertDeploymentRecord({
+            id: projectId,
+            user_id: user?.id || null,
+            repo_url: parsed.cloneUrl,
+            repo_name: displayName,
+            root_dir: rootDir,
+            branch: branch || null,
+            alias_id: rawAlias,
+            redeploy_of: redeployOf || null,
+            status: "cloning",
+            expires_at: expiresAtIso,
         });
 
         // Respond immediately so the frontend can open the SSE stream right away
@@ -349,6 +529,8 @@ app.post("/deploy", async (req, res) => {
             id: projectId,
             aliasId: rawAlias,
             redeployOf: redeployOf || undefined,
+            expiresAt: expiresAtIso,
+            isGuest,
             cloneUrl: parsed.cloneUrl,
             rootDir: rootDir || ".",
             branch: branch || undefined,
@@ -426,6 +608,7 @@ app.get("/logs/:id/stream", async (req, res) => {
         aliasId,
         activeDeploymentId: activeDeploymentId || null,
         redeployOf: meta.redeployOf || null,
+        expiresAt: meta.expiresAt || null,
         duration: meta.duration ? Number(meta.duration) : null,
         error: meta.error || null,
         url: meta.url || null,
@@ -489,6 +672,7 @@ app.get("/status", async (req, res) => {
         aliasId,
         activeDeploymentId: activeDeploymentId || null,
         redeployOf: meta.redeployOf || null,
+        expiresAt: meta.expiresAt || null,
         duration: meta.duration ? Number(meta.duration) : null,
         error: meta.error || null,
         url: meta.url || null,
@@ -513,6 +697,14 @@ app.get("/alias/:aliasId", async (req, res) => {
 
 app.post("/deployments/:id/promote", async (req, res) => {
     try {
+        const user = await verifyAccessToken(extractToken(req));
+        if (!user) {
+            res.status(401).json({
+                error: "Sign in to use Instant Rollback or Promote.",
+            });
+            return;
+        }
+
         const id = req.params.id;
         if (!id) {
             res.status(400).json({ error: "Missing deployment id." });
@@ -529,6 +721,11 @@ app.post("/deployments/:id/promote", async (req, res) => {
             return;
         }
 
+        if (meta.userId && meta.userId !== user.id) {
+            res.status(403).json({ error: "You do not own this deployment." });
+            return;
+        }
+
         if ((status || meta.status) !== "live") {
             res.status(400).json({ error: "Only live deployments can be promoted or rolled back." });
             return;
@@ -542,6 +739,8 @@ app.post("/deployments/:id/promote", async (req, res) => {
         const url = buildDeployUrl(aliasId);
         await publisher.set(`alias:${aliasId}`, id);
         await publisher.hSet(`deployment:${id}`, { aliasId, url });
+        await updateDeploymentRecord(id, { alias_id: aliasId, url });
+        await upsertActiveAliasRecord(aliasId, id, user.id);
 
         res.json({
             aliasId,
@@ -556,6 +755,14 @@ app.post("/deployments/:id/promote", async (req, res) => {
 
 app.post("/deployments/:id/domain", async (req, res) => {
     try {
+        const user = await verifyAccessToken(extractToken(req));
+        if (!user) {
+            res.status(401).json({
+                error: "Sign in to assign custom domains.",
+            });
+            return;
+        }
+
         const id = req.params.id;
         const rawDomain = req.body?.domain ?? req.body?.subdomain;
         if (!id || typeof rawDomain !== "string" || !rawDomain.trim()) {
@@ -575,6 +782,11 @@ app.post("/deployments/:id/domain", async (req, res) => {
             return;
         }
 
+        if (meta.userId && meta.userId !== user.id) {
+            res.status(403).json({ error: "You do not own this deployment." });
+            return;
+        }
+
         if ((status || meta.status) !== "live") {
             res.status(400).json({ error: "Wait until the deployment is live before assigning a domain." });
             return;
@@ -583,6 +795,8 @@ app.post("/deployments/:id/domain", async (req, res) => {
         const url = buildDeployUrl(subdomain);
         await publisher.set(`alias:${subdomain}`, id);
         await publisher.hSet(`deployment:${id}`, { aliasId: subdomain, url });
+        await updateDeploymentRecord(id, { alias_id: subdomain, url });
+        await upsertActiveAliasRecord(subdomain, id, user.id);
 
         res.json({
             aliasId: subdomain,
@@ -604,40 +818,24 @@ app.delete("/deployments/:id", async (req, res) => {
         }
 
         const meta = await subscriber.hGetAll(`deployment:${id}`);
-        const aliasId = meta.aliasId || id;
-
-        const [deletedOutput, deletedDist, currentAliasTarget] = await Promise.all([
-            deleteS3Prefix(`output/${id}/`),
-            deleteS3Prefix(`dist/${id}/`),
-            subscriber.get(`alias:${aliasId}`),
-        ]);
-
-        let clearedAlias: string | null = null;
-        if (currentAliasTarget === id) {
-            await publisher.del(`alias:${aliasId}`);
-            clearedAlias = aliasId;
-        }
-
-        await Promise.all([
-            publisher.hDel("status", id),
-            publisher.del(`deployment:${id}`),
-            publisher.del(`logs:${id}`),
-        ]);
-
-        const activeClients = sseClients.get(id);
-        if (activeClients) {
-            for (const client of activeClients) {
-                writeSseEvent(client.res, "done", { status: "deleted" });
-                client.res.end();
+        if (meta.userId) {
+            const user = await verifyAccessToken(extractToken(req));
+            if (!user) {
+                res.status(401).json({ error: "Sign in required to delete this deployment." });
+                return;
             }
-            sseClients.delete(id);
-            await pubsub.unsubscribe(`logs-channel:${id}`);
+            if (meta.userId !== user.id) {
+                res.status(403).json({ error: "You do not own this deployment." });
+                return;
+            }
         }
+
+        const { deletedObjects, clearedAlias } = await purgeDeployment(id);
 
         res.json({
             deleted: true,
             id,
-            deletedObjects: deletedOutput + deletedDist,
+            deletedObjects,
             clearedAlias,
         });
     } catch (error) {
