@@ -65,6 +65,7 @@ export function NewDeployment() {
     githubUsername,
     githubAvatarUrl,
     connectGitHub,
+    connectGitHubWithToken,
     disconnectGitHub,
     refreshGitHubStatus,
   } = useAuth();
@@ -79,6 +80,10 @@ export function NewDeployment() {
   const [repoSearch, setRepoSearch] = useState('');
   const [visibilityFilter, setVisibilityFilter] = useState<RepoVisibilityFilter>('all');
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [showPatInput, setShowPatInput] = useState(false);
+  const [patToken, setPatToken] = useState('');
+  const [patSubmitting, setPatSubmitting] = useState(false);
+  const [patError, setPatError] = useState<string | null>(null);
 
   const [repoUrl, setRepoUrl] = useState('');
   const [touched, setTouched] = useState(false);
@@ -140,6 +145,22 @@ export function NewDeployment() {
       );
     });
   }, [repos, repoSearch, visibilityFilter]);
+
+  const handleConnectWithToken = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (patSubmitting) return;
+    setPatSubmitting(true);
+    setPatError(null);
+    try {
+      await connectGitHubWithToken(patToken);
+      setPatToken('');
+      setShowPatInput(false);
+    } catch (err: any) {
+      setPatError(err?.message || 'Failed to connect GitHub token.');
+    } finally {
+      setPatSubmitting(false);
+    }
+  };
 
   // Keep unauthenticated /new route identical to previous modal-over-dashboard flow
   if (!authLoading && !user) {
@@ -407,30 +428,86 @@ export function NewDeployment() {
           </div>
         ) : !githubConnected ? (
           /* Signed in, GitHub not connected yet */
-          <div className="rounded-[10px] border border-[#292929] bg-[#111111] p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div className="space-y-1">
-              <div className="text-[15px] font-semibold text-[#FAFAFA]">
-                Connect your GitHub account
+          <div className="rounded-[10px] border border-[#292929] bg-[#111111] p-6 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="space-y-1">
+                <div className="text-[15px] font-semibold text-[#FAFAFA]">
+                  Connect your GitHub account
+                </div>
+                <p className="text-[13px] text-[#A1A1AA]">
+                  Import and deploy your public and private GitHub repositories directly from this page.
+                </p>
               </div>
-              <p className="text-[13px] text-[#A1A1AA]">
-                Import and deploy your public and private GitHub repositories directly from this page.
-              </p>
+              <Button
+                type="button"
+                variant="primary"
+                onClick={() => void connectGitHub('/new')}
+                className="gap-2 shrink-0"
+              >
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <path
+                    fillRule="evenodd"
+                    clipRule="evenodd"
+                    d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z"
+                  />
+                </svg>
+                <span>Connect GitHub</span>
+              </Button>
             </div>
-            <Button
-              type="button"
-              variant="primary"
-              onClick={() => void connectGitHub()}
-              className="gap-2 shrink-0"
-            >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                <path
-                  fillRule="evenodd"
-                  clipRule="evenodd"
-                  d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z"
-                />
-              </svg>
-              <span>Connect GitHub</span>
-            </Button>
+
+            <div className="border-t border-[#292929] pt-3">
+              {!showPatInput ? (
+                <button
+                  type="button"
+                  onClick={() => setShowPatInput(true)}
+                  className="text-[12px] text-[#85858D] hover:text-[#FAFAFA] transition-colors"
+                >
+                  Or connect with a GitHub Personal Access Token
+                </button>
+              ) : (
+                <form onSubmit={handleConnectWithToken} className="space-y-2.5">
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <Input
+                      type="password"
+                      value={patToken}
+                      onChange={(e) => {
+                        setPatToken(e.target.value);
+                        setPatError(null);
+                      }}
+                      placeholder="Paste GitHub token (ghp_... or github_pat_... with repo scope)"
+                      className="flex-1 bg-[#0A0A0A] font-mono text-[12px]"
+                      required
+                    />
+                    <div className="flex items-center gap-2 shrink-0">
+                      <Button
+                        type="submit"
+                        variant="outline"
+                        size="sm"
+                        isLoading={patSubmitting}
+                        disabled={!patToken.trim() || patSubmitting}
+                      >
+                        Save token
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => {
+                          setShowPatInput(false);
+                          setPatError(null);
+                        }}
+                        disabled={patSubmitting}
+                      >
+                        Cancel
+                      </Button>
+                    </div>
+                  </div>
+                  {patError && (
+                    <p className="text-[12px] text-[#F87171]">{patError}</p>
+                  )}
+                </form>
+              )}
+            </div>
           </div>
         ) : (
           /* Signed in + GitHub Connected: exact Vercel /new repo picker */

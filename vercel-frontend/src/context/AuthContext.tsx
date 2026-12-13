@@ -6,6 +6,7 @@ import {
   disconnectGitHubAccount,
   fetchCloudDeployments,
   fetchGitHubStatus,
+  startGitHubOAuth,
 } from '../lib/deploymentApi';
 import { useStore } from '../store/useStore';
 import { useToast } from '../store/useToast';
@@ -30,8 +31,8 @@ interface AuthContextValue {
     password: string,
     fullName?: string
   ) => Promise<{ needsConfirmation: boolean }>;
-  signInWithGitHub: () => Promise<void>;
-  connectGitHub: () => Promise<void>;
+  connectGitHub: (redirectPath?: string) => Promise<void>;
+  connectGitHubWithToken: (token: string) => Promise<void>;
   disconnectGitHub: () => Promise<void>;
   refreshGitHubStatus: () => Promise<void>;
   signOut: () => Promise<void>;
@@ -136,6 +137,26 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
   }, [syncUserSessionData]);
 
+  // Handle redirect status returned by backend /github/oauth/callback
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const ghStatus = params.get('github');
+    const ghError = params.get('github_error');
+    if (!ghStatus && !ghError) return;
+
+    if (ghStatus === 'connected') {
+      showToast('Connected GitHub repository access', 'success');
+    } else if (ghError) {
+      showToast(ghError, 'error');
+    }
+
+    params.delete('github');
+    params.delete('github_error');
+    const nextSearch = params.toString();
+    const cleanUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
+    window.history.replaceState({}, '', cleanUrl);
+  }, [showToast]);
+
   const openAuthModal = useCallback((mode: AuthMode = 'signin') => {
     setAuthMode(mode);
     setAuthModalOpen(true);
@@ -182,50 +203,48 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     [showToast]
   );
 
-  const startGitHubOAuth = useCallback(async () => {
-    if (!supabase) {
-      throw new Error('Supabase is not configured yet (missing REACT_APP_SUPABASE_ANON_KEY).');
-    }
-    const { error } = await supabase.auth.signInWithOAuth({
-      provider: 'github',
-      options: {
-        redirectTo: window.location.origin,
-        scopes: 'repo read:user user:email',
-      },
-    });
-    if (error) throw error;
-  }, []);
+  const connectGitHub = useCallback(
+    async (redirectPath?: string) => {
+      if (!user || !session?.access_token) {
+        showToast('Sign in first to connect your GitHub account', 'info');
+        setAuthMode('signin');
+        setAuthModalOpen(true);
+        return;
+      }
 
-  const signInWithGitHub = useCallback(async () => {
-    await startGitHubOAuth();
-  }, [startGitHubOAuth]);
+      try {
+        const targetRedirect = redirectPath || window.location.pathname || '/new';
+        const authorizeUrl = await startGitHubOAuth(targetRedirect, session.access_token);
+        window.location.href = authorizeUrl;
+      } catch (err: any) {
+        showToast(err?.message || 'Failed to start GitHub connection', 'error');
+      }
+    },
+    [user, session?.access_token, showToast]
+  );
 
-  const connectGitHub = useCallback(async () => {
-    if (!user) {
-      showToast('Sign in first to connect your GitHub account', 'info');
-      setAuthMode('signin');
-      setAuthModalOpen(true);
-      return;
-    }
+  const connectGitHubWithToken = useCallback(
+    async (token: string) => {
+      if (!user || !session?.access_token) {
+        showToast('Sign in first to connect your GitHub account', 'info');
+        setAuthMode('signin');
+        setAuthModalOpen(true);
+        return;
+      }
 
-    if (!supabase) {
-      showToast('Configure Supabase first to connect GitHub', 'error');
-      return;
-    }
+      const trimmed = token.trim();
+      if (!trimmed) {
+        throw new Error('Enter a valid GitHub access token.');
+      }
 
-    if (typeof supabase.auth.linkIdentity === 'function') {
-      const { error } = await supabase.auth.linkIdentity({
-        provider: 'github',
-        options: {
-          redirectTo: window.location.origin,
-          scopes: 'repo read:user user:email',
-        },
-      });
-      if (!error) return;
-    }
-
-    await startGitHubOAuth();
-  }, [user, startGitHubOAuth, showToast]);
+      const ghConn = await connectGitHubToken(trimmed, session.access_token);
+      setGithubConnected(Boolean(ghConn.connected));
+      setGithubUsername(ghConn.username || null);
+      setGithubAvatarUrl(ghConn.avatarUrl || null);
+      showToast(`Connected GitHub as @${ghConn.username || 'github'}`, 'success');
+    },
+    [user, session?.access_token, showToast]
+  );
 
   const disconnectGitHub = useCallback(async () => {
     await disconnectGitHubAccount();
@@ -276,8 +295,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         closeAuthModal,
         signInWithEmail,
         signUpWithEmail,
-        signInWithGitHub,
         connectGitHub,
+        connectGitHubWithToken,
         disconnectGitHub,
         refreshGitHubStatus,
         signOut,

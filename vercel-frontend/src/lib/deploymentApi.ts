@@ -281,6 +281,30 @@ export interface GitHubRepoItem {
   description: string | null;
 }
 
+export async function startGitHubOAuth(
+  redirectPath: string,
+  accessToken: string
+): Promise<string> {
+  const params = new URLSearchParams({
+    redirect: redirectPath.startsWith('/') ? redirectPath : '/new',
+    origin: window.location.origin,
+  });
+  const res = await fetch(`${API_BASE}/github/oauth/start?${params.toString()}`, {
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+    },
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.url) {
+    const err = new Error(data.error || 'Failed to start GitHub connection') as Error & {
+      code?: string;
+    };
+    err.code = data.code;
+    throw err;
+  }
+  return data.url as string;
+}
+
 export async function connectGitHubToken(
   providerToken: string,
   accessToken: string

@@ -3,6 +3,8 @@ import cors from "cors";
 import dotenv from "dotenv";
 import fs from "fs";
 import path from "path";
+import { randomBytes } from "crypto";
+import { fileURLToPath } from "url";
 import { simpleGit } from "simple-git";
 import { createClient } from "redis";
 import { deleteS3Prefix, uploadFile } from "./aws.js";
@@ -27,6 +29,8 @@ import {
     type DetectedProject,
 } from "./utils.js";
 
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+dotenv.config({ path: path.resolve(__dirname, "../.env") });
 dotenv.config();
 
 const GUEST_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours max for anonymous guest deployments
@@ -375,7 +379,7 @@ app.post("/github/connect", async (req, res) => {
 
     const providerToken = req.body?.providerToken;
     if (typeof providerToken !== "string" || !providerToken.trim()) {
-        res.status(400).json({ error: "Missing GitHub provider token." });
+        res.status(400).json({ error: "Missing GitHub access token." });
         return;
     }
 
@@ -414,6 +418,176 @@ app.post("/github/connect", async (req, res) => {
         });
     } catch {
         res.status(500).json({ error: "Failed to verify GitHub connection." });
+    }
+});
+
+app.get("/github/oauth/start", async (req, res) => {
+    const user = await verifyAccessToken(extractToken(req));
+    if (!user) {
+        res.status(401).json({ error: "Sign in required to connect GitHub." });
+        return;
+    }
+
+    const clientId = process.env.GITHUB_CLIENT_ID?.trim();
+    const clientSecret = process.env.GITHUB_CLIENT_SECRET?.trim();
+    if (!clientId || !clientSecret) {
+        res.status(503).json({
+            error: "GitHub OAuth is not configured on the backend yet (missing GITHUB_CLIENT_ID / GITHUB_CLIENT_SECRET).",
+            code: "GITHUB_OAUTH_UNCONFIGURED",
+        });
+        return;
+    }
+
+    const rawRedirect = typeof req.query.redirect === "string" ? req.query.redirect : "/new";
+    const redirectPath = rawRedirect.startsWith("/") && !rawRedirect.startsWith("//")
+        ? rawRedirect
+        : "/new";
+
+    let frontendOrigin = `${deployProtocol}://${deployBaseDomain}`;
+    if (typeof req.query.origin === "string") {
+        try {
+            const parsedOrigin = new URL(req.query.origin);
+            if (parsedOrigin.protocol === "http:" || parsedOrigin.protocol === "https:") {
+                frontendOrigin = parsedOrigin.origin;
+            }
+        } catch {
+            // Keep default frontendOrigin
+        }
+    }
+
+    const forwardedProto = req.headers["x-forwarded-proto"];
+    const proto = typeof forwardedProto === "string"
+        ? forwardedProto.split(",")[0]?.trim() || req.protocol
+        : req.protocol;
+    const host = (req.headers["x-forwarded-host"] as string | undefined) || req.get("host") || "localhost:3000";
+    const callbackUrl = process.env.GITHUB_OAUTH_REDIRECT_URI?.trim() || `${proto}://${host}/github/oauth/callback`;
+
+    const state = randomBytes(24).toString("hex");
+    await publisher.set(
+        `github-oauth-state:${state}`,
+        JSON.stringify({
+            userId: user.id,
+            frontendOrigin,
+            redirectPath,
+            callbackUrl,
+        }),
+        { EX: 600 }
+    );
+
+    const authorizeUrl = new URL("https://github.com/login/oauth/authorize");
+    authorizeUrl.searchParams.set("client_id", clientId);
+    authorizeUrl.searchParams.set("redirect_uri", callbackUrl);
+    authorizeUrl.searchParams.set("scope", "repo read:user");
+    authorizeUrl.searchParams.set("state", state);
+
+    res.json({ url: authorizeUrl.toString() });
+});
+
+app.get("/github/oauth/callback", async (req, res) => {
+    const code = typeof req.query.code === "string" ? req.query.code : "";
+    const state = typeof req.query.state === "string" ? req.query.state : "";
+    const oauthError = typeof req.query.error === "string" ? req.query.error : "";
+    const oauthErrorDesc = typeof req.query.error_description === "string" ? req.query.error_description : "";
+
+    const defaultFrontend = `${deployProtocol}://${deployBaseDomain}`;
+    if (!state) {
+        res.redirect(`${defaultFrontend}/new?github_error=${encodeURIComponent("Missing OAuth state.")}`);
+        return;
+    }
+
+    const stateKey = `github-oauth-state:${state}`;
+    const rawState = await subscriber.get(stateKey);
+    await publisher.del(stateKey);
+
+    if (!rawState) {
+        res.redirect(`${defaultFrontend}/new?github_error=${encodeURIComponent("GitHub connection session expired. Please try again.")}`);
+        return;
+    }
+
+    let stateData: { userId: string; frontendOrigin: string; redirectPath: string; callbackUrl: string };
+    try {
+        stateData = JSON.parse(rawState);
+    } catch {
+        res.redirect(`${defaultFrontend}/new?github_error=${encodeURIComponent("Invalid OAuth state.")}`);
+        return;
+    }
+
+    const redirectBase = `${stateData.frontendOrigin}${stateData.redirectPath}`;
+
+    if (oauthError) {
+        res.redirect(`${redirectBase}?github_error=${encodeURIComponent(oauthErrorDesc || oauthError)}`);
+        return;
+    }
+
+    if (!code) {
+        res.redirect(`${redirectBase}?github_error=${encodeURIComponent("Missing authorization code from GitHub.")}`);
+        return;
+    }
+
+    const clientId = process.env.GITHUB_CLIENT_ID?.trim();
+    const clientSecret = process.env.GITHUB_CLIENT_SECRET?.trim();
+    if (!clientId || !clientSecret) {
+        res.redirect(`${redirectBase}?github_error=${encodeURIComponent("Backend GitHub OAuth credentials are not configured.")}`);
+        return;
+    }
+
+    try {
+        const tokenRes = await fetch("https://github.com/login/oauth/access_token", {
+            method: "POST",
+            headers: {
+                Accept: "application/json",
+                "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+                client_id: clientId,
+                client_secret: clientSecret,
+                code,
+                redirect_uri: stateData.callbackUrl,
+            }),
+        });
+
+        const tokenData = (await tokenRes.json()) as {
+            access_token?: string;
+            error?: string;
+            error_description?: string;
+        };
+
+        if (!tokenRes.ok || !tokenData.access_token) {
+            const msg = tokenData.error_description || tokenData.error || "Failed to exchange GitHub authorization code.";
+            res.redirect(`${redirectBase}?github_error=${encodeURIComponent(msg)}`);
+            return;
+        }
+
+        const ghRes = await fetch("https://api.github.com/user", {
+            headers: {
+                Accept: "application/vnd.github+json",
+                Authorization: `Bearer ${tokenData.access_token}`,
+                "User-Agent": "pushport-github-auth",
+            },
+        });
+
+        if (!ghRes.ok) {
+            res.redirect(`${redirectBase}?github_error=${encodeURIComponent("Failed to read GitHub user profile.")}`);
+            return;
+        }
+
+        const ghUser = (await ghRes.json()) as { login?: string; avatar_url?: string };
+        const connection: StoredGitHubConnection = {
+            token: tokenData.access_token,
+            username: ghUser.login || "github-user",
+            connectedAt: new Date().toISOString(),
+        };
+        if (ghUser.avatar_url) {
+            connection.avatarUrl = ghUser.avatar_url;
+        }
+
+        await publisher.set(`github-token:${stateData.userId}`, JSON.stringify(connection), {
+            EX: GITHUB_TOKEN_TTL_SECONDS,
+        });
+
+        res.redirect(`${redirectBase}?github=connected`);
+    } catch {
+        res.redirect(`${redirectBase}?github_error=${encodeURIComponent("GitHub connection failed.")}`);
     }
 });
 

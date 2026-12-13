@@ -1,12 +1,15 @@
 import dotenv from "dotenv";
 import fs from "fs";
 import path from "path";
+import { fileURLToPath } from "url";
 import { createClient } from "redis";
 import { copyFinalDist, downloads3Folder } from "./aws.js";
 import { DeploymentLogger } from "./logs.js";
 import { updateWorkerDeployment, upsertWorkerAlias } from "./supabase.js";
 import { buildProject } from "./utils.js";
 
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+dotenv.config({ path: path.resolve(__dirname, "../.env") });
 dotenv.config();
 
 const redisUrl = process.env.REDIS_URL || "redis://127.0.0.1:6379";
