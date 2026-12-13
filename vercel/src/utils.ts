@@ -21,8 +21,12 @@ export interface ParsedRepoUrl {
     isGitHub: boolean;
 }
 
+const GITHUB_OWNER_REGEX = /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,38})$/;
+const GITHUB_REPO_REGEX = /^[a-zA-Z0-9._-]+$/;
+
 /**
- * Normalizes a GitHub or Git URL.
+ * Normalizes and strictly validates a GitHub repository URL.
+ * Rejects non-GitHub hosts, IPs, ports, credentials, and local/metadata URLs to prevent SSRF.
  * Supports full repo URLs as well as GitHub folder URLs like:
  * https://github.com/user/repo/tree/main/frontend/
  */
@@ -36,17 +40,16 @@ export function parseRepoUrl(rawUrl: string): ParsedRepoUrl {
     }
 
     if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-        throw new Error("Only http and https repository URLs are supported.");
+        throw new Error("Only https://github.com repository URLs are supported.");
+    }
+
+    if (parsed.username || parsed.password || parsed.port) {
+        throw new Error("Repository URL cannot contain credentials or custom ports.");
     }
 
     const hostname = parsed.hostname.toLowerCase();
-    const isGitHub = hostname === "github.com" || hostname === "www.github.com";
-
-    if (!isGitHub) {
-        return {
-            cloneUrl: trimmed.replace(/\/+$/, ""),
-            isGitHub: false,
-        };
+    if (hostname !== "github.com" && hostname !== "www.github.com") {
+        throw new Error("Only github.com repository URLs are supported.");
     }
 
     const segments = parsed.pathname.split("/").filter(Boolean);
@@ -58,6 +61,16 @@ export function parseRepoUrl(rawUrl: string): ParsedRepoUrl {
     }
 
     const repo = rawRepo.replace(/\.git$/i, "");
+    if (
+        !GITHUB_OWNER_REGEX.test(owner) ||
+        !GITHUB_REPO_REGEX.test(repo) ||
+        repo === "." ||
+        repo === ".." ||
+        repo.startsWith("-")
+    ) {
+        throw new Error("Invalid GitHub owner or repository name.");
+    }
+
     const cloneUrl = `https://github.com/${owner}/${repo}.git`;
 
     const result: ParsedRepoUrl = {
