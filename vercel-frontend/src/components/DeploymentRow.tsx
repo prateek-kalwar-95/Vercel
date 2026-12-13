@@ -145,12 +145,12 @@ export function DeploymentRow({
       className="group grid grid-cols-1 md:grid-cols-[minmax(0,2.2fr)_minmax(130px,1fr)_minmax(145px,1.1fr)_minmax(140px,1fr)_48px] items-center gap-3 md:gap-4 px-3 py-4 min-h-[84px] border-b border-[#292929] transition-colors duration-150 hover:bg-[#1C1C1C]/70 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#3B82F6]"
     >
       {/* Project + URL */}
-      <div className="flex items-center justify-between gap-3 min-w-0">
-        <div className="flex items-center gap-3.5 min-w-0">
+      <div className="flex items-center justify-between gap-3 min-w-0 overflow-hidden">
+        <div className="flex items-center gap-3 min-w-0 flex-1">
           <ProjectIcon seed={deployment.repoName || deployment.id} />
-          <div className="min-w-0">
-            <div className="flex items-center gap-2 min-w-0">
-              <span className="text-[14px] font-medium text-[#FAFAFA] truncate">
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
+              <span className="text-[14px] font-medium text-[#FAFAFA] truncate max-w-full">
                 {deployment.repoName}
               </span>
               <a
@@ -204,7 +204,7 @@ export function DeploymentRow({
       </div>
 
       {/* Mobile metadata strip / Desktop columns */}
-      <div className="flex flex-wrap items-center justify-between gap-3 pl-[50px] md:pl-0 md:contents">
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 pl-[44px] md:pl-0 md:contents min-w-0">
         <div className="flex items-center gap-2">
           <DeploymentStatus status={deployment.status} />
           {deployment.duration && (

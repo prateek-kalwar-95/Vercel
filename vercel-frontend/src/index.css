@@ -3,20 +3,20 @@
 @tailwind utilities;
 
 @layer base {
-  html {
+  html,
+  body {
     color-scheme: dark;
     background-color: #0A0A0A;
     color: #FAFAFA;
+    overflow-x: hidden;
+    max-width: 100%;
   }
 
   body {
-    background-color: #0A0A0A;
-    color: #FAFAFA;
     font-family: 'Geist', Inter, -apple-system, BlinkMacSystemFont, sans-serif;
     font-size: 14px;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
-    overflow-x: hidden;
   }
 
   ::selection {

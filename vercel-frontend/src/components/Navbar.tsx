@@ -54,8 +54,8 @@ export function Navbar() {
 
   return (
     <header className="sticky top-0 z-40 h-16 w-full border-b border-[#292929] bg-[#0A0A0A]/95 backdrop-blur-sm">
-      <div className="mx-auto flex h-full max-w-[1280px] items-center justify-between px-4 sm:px-6 lg:px-8">
-        <div className="flex items-center gap-4 sm:gap-5 min-w-0">
+      <div className="mx-auto flex h-full max-w-[1280px] items-center justify-between gap-2 px-3 sm:px-6 lg:px-8">
+        <div className="flex items-center gap-2 sm:gap-5 min-w-0">
           <Link
             to="/"
             onClick={(e) => {
@@ -67,15 +67,20 @@ export function Navbar() {
             className="flex items-center text-[#FAFAFA] hover:opacity-85 transition-opacity duration-150 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6] rounded-[6px]"
           >
             <img
+              src="/pushport-mark.svg"
+              alt="PushPort"
+              className="h-6 w-6 sm:hidden object-contain shrink-0"
+            />
+            <img
               src="/pushport-logo.svg"
               alt="PushPort"
-              className="h-[22px] sm:h-6 w-auto object-contain shrink-0"
+              className="hidden sm:block h-6 w-auto object-contain shrink-0"
             />
           </Link>
 
-          <span className="h-4 w-px bg-[#292929] shrink-0" aria-hidden="true" />
+          <span className="hidden sm:block h-4 w-px bg-[#292929] shrink-0" aria-hidden="true" />
 
-          <nav aria-label="Primary navigation" className="flex items-center gap-1 sm:gap-2">
+          <nav aria-label="Primary navigation" className="flex items-center gap-0.5 sm:gap-2 min-w-0">
             <Link
               to="/"
               onClick={(e) => {
@@ -84,7 +89,7 @@ export function Navbar() {
                 goToDashboard();
               }}
               className={cn(
-                'px-2.5 py-1.5 rounded-[6px] text-[13px] font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6]',
+                'px-2 sm:px-2.5 py-1.5 rounded-[6px] text-[12px] sm:text-[13px] font-medium whitespace-nowrap transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6]',
                 isDashboard
                   ? 'text-[#FAFAFA]'
                   : 'text-[#85858D] hover:text-[#FAFAFA]'
@@ -100,7 +105,7 @@ export function Navbar() {
                 goToRoute('/about');
               }}
               className={cn(
-                'px-2.5 py-1.5 rounded-[6px] text-[13px] font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6]',
+                'px-2 sm:px-2.5 py-1.5 rounded-[6px] text-[12px] sm:text-[13px] font-medium whitespace-nowrap transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6]',
                 isAbout
                   ? 'text-[#FAFAFA]'
                   : 'text-[#85858D] hover:text-[#FAFAFA]'
@@ -111,7 +116,7 @@ export function Navbar() {
           </nav>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           {!user ? (
             <>
               <Button
@@ -119,6 +124,7 @@ export function Navbar() {
                 variant="ghost"
                 size="sm"
                 onClick={() => openAuthModal('signin')}
+                className="px-2.5 sm:px-3 whitespace-nowrap"
               >
                 Sign in
               </Button>
@@ -127,6 +133,7 @@ export function Navbar() {
                 variant="primary"
                 size="sm"
                 onClick={() => openAuthModal('signup')}
+                className="px-2.5 sm:px-3 whitespace-nowrap"
               >
                 Sign up
               </Button>

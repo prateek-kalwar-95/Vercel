@@ -293,8 +293,8 @@ export function Dashboard({ initialImportOpen = false }: { initialImportOpen?: b
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="flex items-center justify-between gap-4">
-        <div>
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3.5">
+        <div className="min-w-0">
           <div className="flex items-baseline gap-3">
             <h1 className="text-[28px] sm:text-[32px] font-semibold tracking-[-0.025em] text-[#FAFAFA] leading-tight">
               Deployments
@@ -313,7 +313,7 @@ export function Dashboard({ initialImportOpen = false }: { initialImportOpen?: b
           )}
         </div>
 
-        <div className="flex items-center gap-2.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
           {user && githubConnected && (
             <div className="inline-flex items-center rounded-[8px] border border-[#292929] bg-[#111111] overflow-hidden">
               <button
@@ -391,14 +391,14 @@ export function Dashboard({ initialImportOpen = false }: { initialImportOpen?: b
             options={STATUS_OPTIONS}
             onChange={setStatusFilter}
             ariaLabel="Filter deployments by status"
-            className="sm:w-[148px]"
+            className="w-full sm:w-[148px] min-w-0"
           />
           <FilterDropdown
             value={sortOrder}
             options={SORT_OPTIONS}
             onChange={setSortOrder}
             ariaLabel="Sort deployments"
-            className="sm:w-[148px]"
+            className="w-full sm:w-[148px] min-w-0"
           />
         </div>
       </div>
