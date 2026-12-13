@@ -1,59 +1,63 @@
-# Pushport: Microservices-Based Deployment Platform
+# PushPort: Microservices-Based Deployment Platform
 
-**Pushport** is a microservices-based static deployment platform built with React, Node.js, TypeScript, Redis, and S3-compatible object storage (Cloudflare R2 / AWS S3). It supports monorepo folder detection, real-time streaming build logs over Server-Sent Events (SSE), atomic alias-based redeploys with zero downtime, instant rollbacks, custom subdomains, and full storage cleanup.
+**PushPort** is an independent, microservices-based static deployment platform built with React, Node.js, TypeScript, Docker, Redis, Supabase, and Cloudflare R2 (S3-compatible object storage). It supports zero-account instant guest previews, email/password accounts with decoupled GitHub OAuth/PAT repository access, isolated Docker builds, per-deployment environment variables, real-time SSE build logs, grouped project build history with instant rollback, custom subdomains, and SPA fallback routing.
 
 ---
 
 ## Key Features
 
-- **Monorepo & Subfolder Detection**: Paste any GitHub repository URL or `/tree/<branch>/<subdir>` link. `POST /inspect` scans `package.json` files, classifies `frontend`, `backend`, and `other` directories, and lets you choose the target root directory and branch.
-- **Real-Time Streaming Build Logs (Redis Pub/Sub + SSE)**: `vercel-deploy` streams `stdout`/`stderr` chunks and stage events into Redis Lists and Pub/Sub channels, while `GET /logs/:id/stream` replays history and streams live terminal output to the dashboard via SSE.
-- **Zero-Downtime Atomic Redeploys**: Redeploying fetches the latest GitHub commit and builds into a new snapshot ID while the existing live URL continues serving the previous build. Once artifacts succeed, Redis atomically updates `alias:<subdomain>` to the new build.
-- **Instant Rollback, Promote & Custom Subdomains**: Switch `alias:<subdomain>` between live builds in milliseconds (`POST /deployments/:id/promote`) or bind custom `<subdomain>` aliases (`POST /deployments/:id/domain`).
-- **Auto-Detected Build Output**: Supports Vite (`dist/`), Create React App (`build/`), static exports (`out/`), and plain static HTML sites (`index.html`).
-- **Full Deployment Deletion**: `DELETE /deployments/:id` recursively purges `output/<id>/` and `dist/<id>/` from S3/R2 and cleans up Redis metadata, logs, and active alias pointers.
-- **Developer-Focused UI**: Monochrome dark interface built with Geist Sans/Mono, `/` search shortcut, status/sort filters, live log search, log `.txt` download, fullscreen log viewer, and history-safe navigation.
+- **Zero-Account Guest Deploys & Account Hosting**:
+  - **Guest mode (no sign-in):** Paste any public `github.com` URL and deploy with a selectable auto-expiry timer (`30 minutes` to `3 hours`, `2 deployments/day` per IP).
+  - **Signed-in accounts:** Email + password login (Supabase Auth), permanent hosting by default (or optional auto-expiry up to `2 days`), `4 deployments/day` per account, and saved cloud deployment history (`deployments` + `active_aliases` in Postgres).
+- **Decoupled GitHub Repo Integration (`/new`)**: Connect your GitHub account separately from login (via backend GitHub OAuth or a scoped Personal Access Token) to browse, search, filter, and deploy both public and private repositories.
+- **Pre-Deploy Monorepo & Subfolder Detection**: `POST /inspect` scans `package.json` targets, classifies `frontend`, `backend`, and `other` directories, resolves default branches, and lets you target any subfolder and branch.
+- **Per-Deployment Environment Variables**: Add `Secret` (never re-exposed over `GET`) or `Config` build variables before deploying or inside each deployment's detail page (`/deployments/:id`), with `.env` file import and paste support. Variables are automatically inherited on redeploy.
+- **Isolated Docker Build Worker**: `vercel-deploy` builds each project inside an ephemeral, non-root Docker container (`node:22-slim` with `--cap-drop=ALL`, `--security-opt=no-new-privileges`, memory/CPU/PID caps, and single-job volume mount) — keeping host `.env` secrets and Redis completely isolated.
+- **Real-Time Streaming Build Logs (Redis Pub/Sub + SSE)**: Streams timestamped `stdout`/`stderr`/system chunks over Server-Sent Events (`GET /logs/:id/stream`) with keyword search, highlighting, line numbers, fullscreen toggle, and `.txt` log download.
+- **Grouped Project History, Instant Rollback & Custom Subdomains**: Multiple builds of the same project group cleanly under one row with expandable history, 1-click **Rollback / Promote**, and first-come **Custom Subdomains** (`409 Conflict` ownership lock).
+- **SPA Fallback Routing & Deep R2 Cleanup**: `vercel-request-handler` serves static assets from email-isolated R2 prefixes (`users/<email>/` vs `guest/`) with automatic `index.html` fallback for extensionless SPA routes. `DELETE /deployments/:id` purges R2 source/dist folders, Redis keys/logs, and DB metadata.
 
 ---
 
 ## Architecture
 
-Pushport consists of four decoupled services coordinated through **Redis** and **S3/R2**:
+PushPort consists of four decoupled services coordinated through **Redis**, **Supabase**, **Docker**, and **Cloudflare R2**:
 
 ```mermaid
 graph TD
     User((User)) -->|Dashboard UI| Frontend[Frontend - React / Zustand]
-    Frontend -->|POST /inspect, POST /deploy| ApiService[Upload & API Service - Express :3000]
+    Frontend -->|Inspect, Deploy, Env, Domains| ApiService[Upload & API Service - Express :3000]
     Frontend -->|SSE GET /logs/:id/stream| ApiService
-    Frontend -->|POST /promote, /domain, DELETE| ApiService
+    Frontend -->|Email Auth| Supabase[(Supabase Auth & Postgres)]
 
+    ApiService -->|Verify JWT & Metadata| Supabase
     ApiService -->|Clone & Upload source| R2[(Cloudflare R2 / S3)]
-    ApiService -->|Queue ID, Meta & Logs| Redis[(Redis: Queue, Hashes, Pub/Sub, Aliases)]
+    ApiService -->|Queue, Meta, Env, TTL, Logs| Redis[(Redis: Queue, Hashes, ZSET, Pub/Sub)]
 
     Redis -->|brPop build-queue| Worker[Build Worker - vercel-deploy]
-    Worker -->|Download source| R2
-    Worker -->|npm install & build in rootDir| Worker
+    Worker -->|Download source & Env| R2
+    Worker -->|npm install & build in Docker| Docker[Isolated Docker Container]
     Worker -->|Stream stdout/stderr & status| Redis
     Worker -->|Upload dist/build/out| R2
-    Worker -->|Atomic SET alias:id| Redis
+    Worker -->|Atomic SET dist-prefix & alias| Redis
 
     Visitor((Visitor)) -->|https://alias.domain| Proxy[Request Handler - Express :3001]
-    Proxy -->|Resolve GET alias:subdomain| Redis
-    Proxy -->|Fetch dist/resolvedId/file| R2
+    Proxy -->|Resolve alias & dist-prefix| Redis
+    Proxy -->|Fetch asset / SPA index.html fallback| R2
     Proxy -->|Serve static asset| Visitor
 ```
 
 ### 1. Frontend (`vercel-frontend`)
-React + TypeScript dashboard (`PORT=8000` locally) featuring the Deployments table, Import Git Repository modal with folder detection, Deployment Details timeline, and live SSE Build Log viewer.
+React + TypeScript dashboard (`PORT=8000` locally) with Email/Password auth (`AuthModal`), guest URL modal (`ImportRepositoryModal`), dedicated `/new` GitHub repo picker, grouped project build history with rollback, per-deployment Environment Variables editor, live SSE Build Log viewer, and responsive mobile UI.
 
-### 2. Upload, Inspection & SSE API (`vercel` — Port `3000`)
-Express server handling GitHub repo inspection (`/inspect`), async repo ingestion into S3/R2 (`/deploy`), Redis queue dispatch, multiplexed SSE log streaming (`/logs/:id/stream`), alias promotion/rollback (`/deployments/:id/promote`), custom domain assignment (`/deployments/:id/domain`), and R2/Redis cleanup (`DELETE /deployments/:id`).
+### 2. Upload, Inspection, Auth & SSE API (`vercel` — Port `3000`)
+Express server handling SSRF-hardened GitHub inspection (`/inspect`), repo ingestion (`/deploy`), GitHub OAuth & PAT integration (`/github/*`), per-deployment env var APIs (`/deployments/:id/env`), ownership-verified SSE logs (`/logs/:id/stream`) and `/status`, atomic alias promotion/domain assignment, TTL cleanup (`expiring-deployments` ZSET), and full R2/Redis/DB purge (`DELETE /deployments/:id`).
 
 ### 3. Build Worker (`vercel-deploy`)
-Background worker consuming `build-queue` from Redis (`brPop`), downloading source files from S3/R2, executing `npm install && npm run build` inside the selected `rootDir`, streaming build output to Redis Pub/Sub, uploading static output (`dist/`, `build/`, `out/`), and atomically promoting `alias:<aliasId>` on success.
+Background worker consuming `build-queue` from Redis (`brPop`), downloading sources under `users/<email>/output/<id>` or `guest/output/<id>`, building inside an isolated Docker container (with `BUILD_SANDBOX=host` option for local dev), streaming logs via Redis Pub/Sub, uploading static output (`dist/`, `build/`, `out/`) to R2, and atomically updating `dist-prefix:<id>`, `alias:<aliasId>`, and Supabase `deployments`.
 
 ### 4. Request Handler (`vercel-request-handler` — Port `3001`)
-Express reverse proxy that extracts the incoming subdomain, resolves `alias:<subdomain>` in Redis (falling back to the subdomain ID), and serves the matching static assets from `dist/<resolvedId>/` in S3/R2.
+Express reverse proxy that extracts the incoming subdomain, resolves `alias:<subdomain>` and `dist-prefix:<resolvedId>` in Redis (with legacy `dist/<id>` fallback), and serves matching static files from R2 with automatic SPA `index.html` fallback for extensionless client routes.
 
 ---
 
@@ -61,23 +65,33 @@ Express reverse proxy that extracts the incoming subdomain, resolves `alias:<sub
 
 | Method & Path | Description |
 | :--- | :--- |
-| `POST /inspect` | Inspects a GitHub repo or `/tree/<branch>/<subdir>` URL and returns detected `package.json` projects. |
-| `POST /deploy` | Validates input, creates deployment metadata, returns `202` with `{ id, aliasId }`, and runs async clone + S3 upload + queue push. |
-| `GET /status?id=<id>` | Returns current deployment status, `rootDir`, `branch`, `aliasId`, `activeDeploymentId`, `duration`, `url`, and `error`. |
-| `GET /logs/:id/stream` | SSE stream sending `init` (history + state), live `log` and `status` events, heartbeats, and `done`. |
+| `GET /deployments` | Loads signed-in user's deployments enriched with live Redis build state. |
+| `POST /inspect` | Inspects a `github.com` repo or `/tree/<branch>/<subdir>` URL (`30 req/min` per IP). |
+| `POST /deploy` | Validates GitHub URL, rate limits (`2/day` guest, `4/day` account), stores TTL/env vars, clones to R2, and queues build. |
+| `GET /status?id=<id>` | Returns live deployment status and metadata (enforces ownership if `userId` is set). |
+| `GET /logs/:id/stream` | Ownership-checked SSE stream sending `init` history, live `log` and `status` events, heartbeats, and `done`. |
+| `GET /deployments/:id/env` | Returns masked `Secret` keys and readable `Config` variables for a deployment. |
+| `PUT /deployments/:id/env` | Validates and saves per-deployment environment variables (`50` max, reserved keys blocked). |
 | `GET /alias/:aliasId` | Returns the active deployment ID and URL for an alias. |
-| `POST /deployments/:id/promote` | Atomically points `alias:<aliasId>` to `:id` (powers **Promote** and **Instant Rollback**). |
-| `POST /deployments/:id/domain` | Assigns a custom subdomain alias to a live deployment (`Assign Domain`). |
-| `DELETE /deployments/:id` | Deletes `output/<id>/` and `dist/<id>/` from S3/R2 and removes Redis state/logs/alias. |
+| `POST /deployments/:id/promote` | Atomically points `alias:<aliasId>` to `:id` after verifying ownership (**Promote** / **Instant Rollback**). |
+| `POST /deployments/:id/domain` | Assigns a custom subdomain with first-come ownership lock (`409` if claimed by another user). |
+| `DELETE /deployments/:id` | Recursively purges R2 source/dist prefixes, Redis keys/logs/env, and DB rows. |
+| `GET /github/oauth/start` | Starts decoupled GitHub OAuth (`repo read:user`) for a signed-in PushPort user. |
+| `GET /github/oauth/callback` | Exchanges GitHub code and stores repo access token in Redis (`github-token:<userId>`). |
+| `POST /github/connect` | Connects GitHub repo access using a GitHub access token / PAT. |
+| `GET /github/status` | Returns GitHub connection status (`connected`, `username`, `avatarUrl`). |
+| `GET /github/repos` | Lists the connected user's public & private GitHub repositories. |
+| `DELETE /github/disconnect` | Removes stored GitHub repository access token from Redis. |
 
 ---
 
 ## Tech Stack
 
-- **Frontend**: React, TypeScript, Tailwind CSS, Zustand, React Router, Lucide Icons
-- **Backend**: Node.js, Express 5, TypeScript, Simple-Git, AWS SDK (`aws-sdk`)
-- **Storage**: Cloudflare R2 or AWS S3 (bucket named `vercel`)
-- **Messaging & State**: Redis (Lists, Hashes, Keys, Pub/Sub)
+- **Frontend**: React, TypeScript, Tailwind CSS, Zustand, React Router, Lucide Icons, Supabase JS
+- **Backend**: Node.js 22, Express 5, TypeScript, Simple-Git, AWS SDK (`aws-sdk`), Supabase Admin SDK
+- **Sandbox & Runtime**: Docker (`node:22-slim`), PM2, Nginx
+- **Storage & Database**: Cloudflare R2 / AWS S3 (bucket named `vercel`), Supabase Auth & Postgres
+- **Messaging & State**: Redis (Lists, Hashes, Sorted Sets, Keys, Pub/Sub)
 
 ---
 
@@ -85,7 +99,9 @@ Express reverse proxy that extracts the incoming subdomain, resolves `alias:<sub
 
 - **Node.js** (v18+, tested with v22)
 - **Redis** (running locally via Docker or native service on port `6379`)
+- **Docker** (recommended for isolated builds, or set `BUILD_SANDBOX=host` in `vercel-deploy/.env` for local non-Docker testing)
 - An **S3-compatible bucket** named `vercel` (e.g., Cloudflare R2 or AWS S3)
+- A **Supabase** project configured with `supabase/schema.sql` (plus a **GitHub OAuth App** if testing OAuth repo connections)
 
 ---
 
@@ -97,17 +113,18 @@ git clone https://github.com/prateek-kalwar-95/Vercel.git
 cd Vercel
 ```
 
-### 2. Start Redis
-Using Docker:
+### 2. Start Redis & Configure Supabase
+Start Redis locally:
 ```bash
 docker run -d --name vercel-redis -p 6379:6379 redis
 ```
+Run `supabase/schema.sql` in your Supabase SQL Editor.
 
 ### 3. Configure Environment Variables
-Copy the provided `.env.example` files to `.env` in each directory and add your S3/R2 credentials:
+Copy the provided `.env.example` files to `.env` in each directory and fill in your credentials:
 
 - `vercel/.env` (from `vercel/.env.example`)
-- `vercel-deploy/.env` (from `vercel-deploy/.env.example`)
+- `vercel-deploy/.env` (from `vercel-deploy/.env.example` — set `BUILD_SANDBOX=host` locally if you don't run Docker Desktop)
 - `vercel-request-handler/.env` (from `vercel-request-handler/.env.example`)
 - `vercel-frontend/.env` (from `vercel-frontend/.env.example`)
 
@@ -146,7 +163,7 @@ npm install
 npm start
 ```
 
-Open **`http://localhost:8000`** in your browser to inspect repositories, deploy builds, watch live SSE logs, and preview deployed apps at `http://<alias>.localhost:3001`.
+Open **`http://localhost:8000`** in your browser to sign up, connect GitHub (or deploy as a guest), manage environment variables, watch live SSE logs, and preview deployed apps at `http://<alias>.localhost:3001`.
 
 ---
 
@@ -154,8 +171,9 @@ Open **`http://localhost:8000`** in your browser to inspect repositories, deploy
 
 ```text
 .
-├── vercel/                   # Upload, Inspection, Alias & SSE Streaming API (Express :3000)
-├── vercel-deploy/            # Build Worker & Atomic Alias Promoter (Node.js)
-├── vercel-request-handler/   # Subdomain Alias Resolver & Static Proxy (Express :3001)
-└── vercel-frontend/          # Pushport React Dashboard (:8000)
+├── supabase/                 # Postgres schema, RLS policies & triggers (schema.sql)
+├── vercel/                   # Upload, Inspection, GitHub OAuth, Env & SSE API (Express :3000)
+├── vercel-deploy/            # Docker-Sandboxed Build Worker & Alias Promoter (Node.js)
+├── vercel-request-handler/   # Subdomain Alias Resolver, SPA Fallback & Static Proxy (Express :3001)
+└── vercel-frontend/          # PushPort React Dashboard (:8000)
 ```
