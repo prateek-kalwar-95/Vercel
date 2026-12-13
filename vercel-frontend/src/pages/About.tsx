@@ -1,47 +1,139 @@
 import React from 'react';
-import { ArrowRight, Code2, Cpu, Database, Globe, Server } from 'lucide-react';
+import {
+  ArrowRight,
+  Clock,
+  Code2,
+  Cpu,
+  Database,
+  ExternalLink,
+  FolderKanban,
+  Globe,
+  KeyRound,
+  Server,
+  Sparkles,
+  UserCheck,
+} from 'lucide-react';
 
 export function About() {
+  const uniqueFeatures = [
+    {
+      icon: <UserCheck className="h-4 w-4 text-[#4ADE80]" />,
+      title: 'Zero-Account Guest Deploys',
+      description:
+        'Deploy any public GitHub repository live in seconds without signing up or creating a team (up to 2 guest deploys/hour).',
+    },
+    {
+      icon: <Clock className="h-4 w-4 text-[#FBBF24]" />,
+      title: 'Auto-Expiring Ephemeral Builds',
+      description:
+        'Pick how long a deployment stays online — 30m to 3h for guests, or permanent by default with optional auto-expiry up to 2 days for signed-in accounts.',
+    },
+    {
+      icon: <FolderKanban className="h-4 w-4 text-[#3B82F6]" />,
+      title: 'Email-Isolated Object Storage',
+      description:
+        'Signed-in accounts have source snapshots and static builds organized under their email prefix in Cloudflare R2, separate from temporary guest deployments.',
+    },
+    {
+      icon: <KeyRound className="h-4 w-4 text-[#FAFAFA]" />,
+      title: 'Decoupled Login & Repo Access',
+      description:
+        'Sign in with email & password while connecting GitHub separately via OAuth or a scoped Personal Access Token — without tying your account identity to GitHub.',
+    },
+    {
+      icon: <Sparkles className="h-4 w-4 text-[#FAFAFA]" />,
+      title: 'Pre-Deploy Folder & Framework Inspector',
+      description:
+        'Automatically scans monorepos before cloning full build jobs, detects frontend/backend packages, and lets you target any subfolder and branch.',
+    },
+    {
+      icon: <Globe className="h-4 w-4 text-[#4ADE80]" />,
+      title: 'Instant Alias Promotion & Rollback',
+      description:
+        'Every build gets a permanent snapshot URL alongside a live production alias that switches atomically in Redis with zero downtime.',
+    },
+  ];
+
   const stages = [
     {
       icon: <Server className="h-4 w-4 text-[#FAFAFA]" />,
-      title: '1. Clone & Build',
+      title: '1. Clone & Upload',
       description:
-        'When you submit a GitHub repository or subfolder URL, the ingestion service clones the repo, detects frontend targets, and runs the build script.',
+        'The Express API clones the target repository branch, detects directories, and uploads source files to Cloudflare R2 under your account or guest prefix.',
     },
     {
       icon: <Database className="h-4 w-4 text-[#FAFAFA]" />,
-      title: '2. Upload to S3',
+      title: '2. Async Worker Build',
       description:
-        'Compiled static assets (dist/, build/, or out/) are recursively uploaded to S3-compatible object storage keyed by your deployment ID.',
+        'A Redis-backed worker picks up queued jobs, runs npm install & build in isolation, streams live logs over SSE, and pushes dist/build/out assets to R2.',
     },
     {
       icon: <Globe className="h-4 w-4 text-[#FAFAFA]" />,
-      title: '3. Edge Serving',
+      title: '3. Wildcard Edge Routing',
       description:
-        'The request handler maps each unique deployment subdomain directly to its S3 prefix and streams static files with proper MIME types.',
+        'The edge proxy resolves each subdomain alias in Redis and serves compiled static assets with proper MIME types over wildcard HTTPS.',
     },
   ];
 
   const stack = [
     { label: 'Frontend', value: 'React, TypeScript, Tailwind CSS, Zustand' },
-    { label: 'Upload & SSE API', value: 'Express.js, TypeScript, Simple-Git' },
-    { label: 'Queue & Pub/Sub', value: 'Redis Lists, Hashes, Pub/Sub & SSE' },
-    { label: 'Storage', value: 'AWS S3 / Cloudflare R2' },
-    { label: 'Proxy', value: 'Dynamic subdomain routing via Express' },
+    { label: 'Ingestion & SSE API', value: 'Express.js, TypeScript, Simple-Git, SSE' },
+    { label: 'Queue, TTL & Aliases', value: 'Redis Lists, Hashes, Sorted Sets & Pub/Sub' },
+    { label: 'Auth & Metadata', value: 'Supabase Auth (Email/Password) + Postgres' },
+    { label: 'Object Storage', value: 'Cloudflare R2 (S3-compatible)' },
+    { label: 'Edge Proxy', value: 'Express wildcard subdomain router + Cloudflare SSL' },
   ];
 
   return (
-    <div className="max-w-4xl space-y-10 pb-8">
-      <div className="space-y-2">
-        <h1 className="text-[28px] sm:text-[32px] font-semibold tracking-[-0.025em] text-[#FAFAFA]">
-          About Pushport
-        </h1>
+    <div className="max-w-4xl space-y-10 pb-10">
+      {/* Header */}
+      <div className="space-y-2.5">
+        <div className="flex items-center gap-3">
+          <img
+            src="/pushport-mark.svg"
+            alt="PushPort"
+            className="h-7 w-7 object-contain shrink-0"
+          />
+          <h1 className="text-[28px] sm:text-[32px] font-semibold tracking-[-0.025em] text-[#FAFAFA]">
+            About PushPort
+          </h1>
+        </div>
         <p className="text-[14px] text-[#A1A1AA] max-w-2xl leading-relaxed">
-          A microservices-based static deployment engine that clones repositories, builds frontend
-          bundles in an async worker queue, and streams live logs over SSE.
+          An independent cloud deployment engine built for fast static previews and production
+          hosting — combining instant no-signup guest links with full account controls, custom
+          lifetimes, and transparent real-time build logs.
         </p>
       </div>
+
+      {/* What PushPort Provides Beyond Vercel */}
+      <section className="space-y-4">
+        <div className="space-y-1">
+          <h2 className="text-[18px] font-semibold tracking-[-0.015em] text-[#FAFAFA]">
+            Built Differently from Vercel
+          </h2>
+          <p className="text-[13px] text-[#85858D]">
+            Capabilities designed specifically around frictionless previews, controllable lifetimes,
+            and clean account isolation.
+          </p>
+        </div>
+
+        <div className="grid gap-3.5 sm:grid-cols-2">
+          {uniqueFeatures.map((item) => (
+            <div
+              key={item.title}
+              className="rounded-[10px] border border-[#292929] bg-[#111111] p-4 sm:p-5 space-y-2"
+            >
+              <div className="flex items-center gap-2.5">
+                <div className="h-8 w-8 rounded-[8px] border border-[#292929] bg-[#171717] flex items-center justify-center shrink-0">
+                  {item.icon}
+                </div>
+                <h3 className="text-[14px] font-semibold text-[#FAFAFA]">{item.title}</h3>
+              </div>
+              <p className="text-[13px] text-[#A1A1AA] leading-relaxed">{item.description}</p>
+            </div>
+          ))}
+        </div>
+      </section>
 
       {/* Supported Frameworks */}
       <section className="rounded-[10px] border border-[#292929] bg-[#111111] p-5 sm:p-6 space-y-4">
@@ -55,7 +147,8 @@ export function About() {
           Optimized for static sites and client-side single-page applications outputting{' '}
           <code className="font-mono text-[#FAFAFA]">dist/</code>,{' '}
           <code className="font-mono text-[#FAFAFA]">build/</code>, or{' '}
-          <code className="font-mono text-[#FAFAFA]">out/</code> directories.
+          <code className="font-mono text-[#FAFAFA]">out/</code> directories (or plain{' '}
+          <code className="font-mono text-[#FAFAFA]">index.html</code>).
         </p>
         <div className="flex flex-wrap gap-2">
           {['React + Vite', 'Create React App', 'Next.js Static Export', 'HTML / CSS / JS'].map(
@@ -114,6 +207,58 @@ export function About() {
               <span className="font-mono text-[#FAFAFA]">{row.value}</span>
             </div>
           ))}
+        </div>
+      </section>
+
+      {/* Creator Card */}
+      <section className="rounded-[10px] border border-[#292929] bg-[#111111] p-5 sm:p-6">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-5">
+          <div className="flex items-center gap-4 min-w-0">
+            <img
+              src="/Prateek%20Kalwar.png"
+              alt="Prateek Kalwar"
+              className="h-16 w-16 sm:h-20 sm:w-20 rounded-full object-cover border border-[#292929] bg-[#171717] shrink-0"
+            />
+            <div className="min-w-0 space-y-1">
+              <div className="text-[11px] uppercase tracking-wider font-medium text-[#85858D]">
+                Built by
+              </div>
+              <h2 className="text-[18px] font-semibold tracking-[-0.015em] text-[#FAFAFA] truncate">
+                Prateek Kalwar
+              </h2>
+              <p className="text-[13px] text-[#A1A1AA]">
+                Creator &amp; developer of PushPort.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <a
+              href="https://www.linkedin.com/in/prateekkalwar/"
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex h-9 items-center gap-2 rounded-[8px] border border-[#292929] bg-[#171717] px-3.5 text-[13px] font-medium text-[#FAFAFA] hover:border-[#404040] hover:bg-[#1C1C1C] transition-colors"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M19 3a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h14m-.5 15.5v-5.3a3.26 3.26 0 0 0-3.26-3.26c-.85 0-1.84.52-2.28 1.3v-1.11h-2.79v8.37h2.79v-4.93c0-.77.62-1.4 1.39-1.4a1.4 1.4 0 0 1 1.4 1.4v4.93h2.75M6.88 8.56a1.68 1.68 0 0 0 1.68-1.68c0-.93-.75-1.69-1.68-1.69a1.69 1.69 0 0 0-1.69 1.69c0 .93.76 1.68 1.69 1.68m1.39 9.94v-8.37H5.5v8.37h2.77z" />
+              </svg>
+              <span>LinkedIn</span>
+              <ExternalLink className="h-3 w-3 text-[#85858D]" />
+            </a>
+
+            <a
+              href="https://x.com/prtk_03"
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex h-9 items-center gap-2 rounded-[8px] border border-[#292929] bg-[#171717] px-3.5 text-[13px] font-medium text-[#FAFAFA] hover:border-[#404040] hover:bg-[#1C1C1C] transition-colors"
+            >
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z" />
+              </svg>
+              <span>X</span>
+              <ExternalLink className="h-3 w-3 text-[#85858D]" />
+            </a>
+          </div>
         </div>
       </section>
     </div>

@@ -63,28 +63,14 @@ export function Navbar() {
               e.preventDefault();
               goToDashboard();
             }}
-            className="flex items-center gap-2.5 text-[#FAFAFA] hover:opacity-85 transition-opacity duration-150 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6] rounded-[6px]"
+            aria-label="PushPort Home"
+            className="flex items-center text-[#FAFAFA] hover:opacity-85 transition-opacity duration-150 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6] rounded-[6px]"
           >
-            <svg
-              width="20"
-              height="20"
-              viewBox="0 0 24 24"
-              fill="none"
-              aria-hidden="true"
-              className="text-[#FAFAFA] shrink-0"
-            >
-              <path
-                d="M12 4L4 11.5L5.8 13.3L12 7.5L18.2 13.3L20 11.5L12 4Z"
-                fill="currentColor"
-              />
-              <path
-                d="M12 10.5L4 18L5.8 19.8L12 14L18.2 19.8L20 18L12 10.5Z"
-                fill="currentColor"
-              />
-            </svg>
-            <span className="text-[15px] font-semibold tracking-[-0.015em] whitespace-nowrap">
-              Pushport
-            </span>
+            <img
+              src="/pushport-logo.svg"
+              alt="PushPort"
+              className="h-[22px] sm:h-6 w-auto object-contain shrink-0"
+            />
           </Link>
 
           <span className="h-4 w-px bg-[#292929] shrink-0" aria-hidden="true" />

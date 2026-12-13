@@ -79,13 +79,21 @@ export function AuthModal() {
       >
         <div className="p-5 sm:p-6 space-y-5">
           <div className="flex items-start justify-between gap-4">
-            <div className="space-y-1">
-              <h2
-                id="auth-modal-title"
-                className="text-[18px] font-semibold tracking-[-0.015em] text-[#FAFAFA]"
-              >
-                {isSignUp ? 'Create a Pushport account' : 'Sign in to Pushport'}
-              </h2>
+            <div className="space-y-1.5">
+              <div className="flex items-center gap-2.5">
+                <img
+                  src="/pushport-mark.svg"
+                  alt=""
+                  aria-hidden="true"
+                  className="h-5 w-5 object-contain shrink-0"
+                />
+                <h2
+                  id="auth-modal-title"
+                  className="text-[18px] font-semibold tracking-[-0.015em] text-[#FAFAFA]"
+                >
+                  {isSignUp ? 'Create a PushPort account' : 'Sign in to PushPort'}
+                </h2>
+              </div>
               <p className="text-[13px] text-[#A1A1AA]">
                 Keep deployments forever, use Instant Rollback, Promote, and Assign Domains.
               </p>
