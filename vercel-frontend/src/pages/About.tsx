@@ -214,7 +214,7 @@ export function About() {
       {/* Creator Card */}
       <section className="rounded-[10px] border border-[#292929] bg-[#111111] p-5 sm:p-7">
         <div className="flex flex-col sm:flex-row items-center sm:items-stretch gap-6">
-          <div className="w-44 h-52 sm:w-48 sm:h-56 rounded-[10px] overflow-hidden border border-[#292929] bg-[#171717] shrink-0">
+          <div className="w-44 h-56 sm:w-52 sm:h-64 rounded-[10px] overflow-hidden border border-[#292929] bg-[#171717] shrink-0">
             <img
               src="/Prateek%20Kalwar.png"
               alt="Prateek Kalwar"
@@ -223,7 +223,7 @@ export function About() {
           </div>
 
           <div className="flex-1 flex flex-col justify-between gap-5 text-center sm:text-left min-w-0">
-            <div className="space-y-2.5">
+            <div className="space-y-3">
               <div className="text-[11px] uppercase tracking-wider font-medium text-[#85858D]">
                 Built by the Developer
               </div>
@@ -232,15 +232,32 @@ export function About() {
                   Prateek Kalwar
                 </h2>
                 <p className="text-[13px] font-medium text-[#4ADE80] mt-0.5">
-                  Creator &amp; Full-Stack Engineer — PushPort
+                  B.Tech CSE @ Techno Main Salt Lake (2024–2028) · Kolkata, India
                 </p>
               </div>
               <p className="text-[13px] text-[#A1A1AA] leading-relaxed">
-                I designed and built PushPort from the ground up — from the Express ingestion API,
-                isolated Docker build workers, and Redis live log streaming to the wildcard HTTPS
-                edge router and Cloudflare R2 storage pipeline — to make shipping frontend
-                projects fast, transparent, and accessible without unnecessary friction.
+                Computer Science undergraduate passionate about distributed systems, cloud
+                infrastructure, and applied AI/ML. I built PushPort to turn event-driven Redis
+                queues, isolated Docker builds, and edge routing into a fast, transparent
+                deployment platform — alongside solving 500+ DSA problems and building across
+                TypeScript, Node.js, React, Java, and Python/PyTorch.
               </p>
+
+              <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 pt-0.5">
+                {[
+                  'AWS AI & ML Scholar (Top 4,500 / 100k+)',
+                  'AWS Cloud Practitioner',
+                  'Flipkart GRiD 8.0 Semi-Finalist',
+                  'CodeChef Starters 249 · Rank 828',
+                ].map((badge) => (
+                  <span
+                    key={badge}
+                    className="px-2.5 py-1 rounded-[6px] border border-[#292929] bg-[#171717] text-[11px] font-medium text-[#FAFAFA]"
+                  >
+                    {badge}
+                  </span>
+                ))}
+              </div>
             </div>
 
             <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2.5">
