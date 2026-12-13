@@ -19,6 +19,7 @@ interface AuthContextValue {
   isConfigured: boolean;
   githubConnected: boolean;
   githubUsername: string | null;
+  githubAvatarUrl: string | null;
   authModalOpen: boolean;
   authMode: AuthMode;
   openAuthModal: (mode?: AuthMode) => void;
@@ -44,6 +45,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [isLoading, setIsLoading] = useState<boolean>(Boolean(supabase));
   const [githubConnected, setGithubConnected] = useState(false);
   const [githubUsername, setGithubUsername] = useState<string | null>(null);
+  const [githubAvatarUrl, setGithubAvatarUrl] = useState<string | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authMode, setAuthMode] = useState<AuthMode>('signin');
 
@@ -52,12 +54,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const syncUserSessionData = useCallback(async (nextSession: Session) => {
     const accessToken = nextSession.access_token;
 
-    // 1. If OAuth redirect returned a fresh GitHub provider_token, persist it on backend
     if (nextSession.provider_token) {
       try {
         const ghConn = await connectGitHubToken(nextSession.provider_token, accessToken);
         setGithubConnected(Boolean(ghConn.connected));
         setGithubUsername(ghConn.username || null);
+        setGithubAvatarUrl(ghConn.avatarUrl || null);
       } catch {
         // Fallback to status check below
       }
@@ -66,13 +68,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         const status = await fetchGitHubStatus(accessToken);
         setGithubConnected(Boolean(status.connected));
         setGithubUsername(status.username || null);
+        setGithubAvatarUrl(status.avatarUrl || null);
       } catch {
         setGithubConnected(false);
         setGithubUsername(null);
+        setGithubAvatarUrl(null);
       }
     }
 
-    // 2. Load cloud deployments
     try {
       const { deployments, activeByAlias } = await fetchCloudDeployments(accessToken);
       useStore.getState().syncCloudDeployments(deployments, activeByAlias);
@@ -106,6 +109,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       } else {
         setGithubConnected(false);
         setGithubUsername(null);
+        setGithubAvatarUrl(null);
       }
     });
 
@@ -180,13 +184,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [startGitHubOAuth]);
 
   const connectGitHub = useCallback(async () => {
+    // Require user to sign in first before connecting GitHub
+    if (!user) {
+      showToast('Sign in first to connect your GitHub account', 'info');
+      setAuthMode('signin');
+      setAuthModalOpen(true);
+      return;
+    }
+
     if (!supabase) {
       showToast('Configure Supabase first to connect GitHub', 'error');
       return;
     }
 
-    // If signed in via email, try linking GitHub identity first; fallback to OAuth sign-in
-    if (user && typeof supabase.auth.linkIdentity === 'function') {
+    if (typeof supabase.auth.linkIdentity === 'function') {
       const { error } = await supabase.auth.linkIdentity({
         provider: 'github',
         options: {
@@ -204,6 +215,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     await disconnectGitHubAccount();
     setGithubConnected(false);
     setGithubUsername(null);
+    setGithubAvatarUrl(null);
     showToast('Disconnected GitHub repository access', 'info');
   }, [showToast]);
 
@@ -211,11 +223,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (!session?.access_token) {
       setGithubConnected(false);
       setGithubUsername(null);
+      setGithubAvatarUrl(null);
       return;
     }
     const status = await fetchGitHubStatus(session.access_token);
     setGithubConnected(Boolean(status.connected));
     setGithubUsername(status.username || null);
+    setGithubAvatarUrl(status.avatarUrl || null);
   }, [session?.access_token]);
 
   const signOut = useCallback(async () => {
@@ -223,6 +237,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     await supabase.auth.signOut();
     setGithubConnected(false);
     setGithubUsername(null);
+    setGithubAvatarUrl(null);
     useStore.getState().clearOwnedDeployments();
     showToast('Signed out', 'info');
   }, [showToast]);
@@ -236,6 +251,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         isConfigured: isSupabaseConfigured,
         githubConnected,
         githubUsername,
+        githubAvatarUrl,
         authModalOpen,
         authMode,
         openAuthModal,
