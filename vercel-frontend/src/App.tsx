@@ -4,6 +4,7 @@ import { Layout } from './components/Layout';
 import { AuthProvider } from './context/AuthContext';
 import { NavigationProvider } from './context/NavigationContext';
 import { AuthModal } from './components/AuthModal';
+import { MigrateGuestModal } from './components/MigrateGuestModal';
 import { Dashboard } from './pages/Dashboard';
 import { NewDeployment } from './pages/NewDeployment';
 import { DeploymentDetail } from './pages/DeploymentDetail';
@@ -24,6 +25,7 @@ function App() {
             </Routes>
           </Layout>
           <AuthModal />
+          <MigrateGuestModal />
         </NavigationProvider>
       </AuthProvider>
     </BrowserRouter>

@@ -26,8 +26,8 @@ export const uploadFile = async (fileName: string, localFilePath: string) => {
     console.log(response);
 };
 
-export const deleteS3Prefix = async (prefix: string): Promise<number> => {
-    let deletedCount = 0;
+async function listKeysByPrefix(prefix: string): Promise<string[]> {
+    const keys: string[] = [];
     let continuationToken: string | undefined;
 
     do {
@@ -40,25 +40,67 @@ export const deleteS3Prefix = async (prefix: string): Promise<number> => {
         }
 
         const listed = await s3Client.listObjectsV2(listParams).promise();
-        const keys = (listed.Contents || [])
-            .map((obj) => obj.Key)
-            .filter((key): key is string => Boolean(key));
-
-        if (keys.length > 0) {
-            await s3Client
-                .deleteObjects({
-                    Bucket: "vercel",
-                    Delete: {
-                        Objects: keys.map((Key) => ({ Key })),
-                        Quiet: true,
-                    },
-                })
-                .promise();
-            deletedCount += keys.length;
+        for (const obj of listed.Contents || []) {
+            if (obj.Key) {
+                keys.push(obj.Key);
+            }
         }
 
         continuationToken = listed.IsTruncated ? listed.NextContinuationToken : undefined;
     } while (continuationToken);
 
-    return deletedCount;
+    return keys;
+}
+
+export const deleteS3Prefix = async (prefix: string): Promise<number> => {
+    const keys = await listKeysByPrefix(prefix);
+    const BATCH_SIZE = 1000;
+
+    for (let i = 0; i < keys.length; i += BATCH_SIZE) {
+        const batch = keys.slice(i, i + BATCH_SIZE);
+        await s3Client
+            .deleteObjects({
+                Bucket: "vercel",
+                Delete: {
+                    Objects: batch.map((Key) => ({ Key })),
+                    Quiet: true,
+                },
+            })
+            .promise();
+    }
+
+    return keys.length;
+};
+
+export const moveS3Prefix = async (oldPrefix: string, newPrefix: string): Promise<number> => {
+    if (!oldPrefix || !newPrefix || oldPrefix === newPrefix) {
+        return 0;
+    }
+
+    const keys = await listKeysByPrefix(oldPrefix);
+    if (keys.length === 0) {
+        return 0;
+    }
+
+    const CONCURRENCY = 15;
+    for (let i = 0; i < keys.length; i += CONCURRENCY) {
+        const chunk = keys.slice(i, i + CONCURRENCY);
+        await Promise.all(
+            chunk.map(async (oldKey) => {
+                const suffix = oldKey.slice(oldPrefix.length);
+                const newKey = `${newPrefix}${suffix}`;
+                const encodedSource = `vercel/${oldKey.split("/").map(encodeURIComponent).join("/")}`;
+                await s3Client
+                    .copyObject({
+                        Bucket: "vercel",
+                        CopySource: encodedSource,
+                        Key: newKey,
+                    })
+                    .promise();
+            })
+        );
+    }
+
+    await deleteS3Prefix(oldPrefix);
+    return keys.length;
 };

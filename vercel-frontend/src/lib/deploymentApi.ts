@@ -270,6 +270,29 @@ function mapRawStatus(raw: string): DeploymentStatus {
   }
 }
 
+function mapCloudDeploymentRow(row: Record<string, any>): Deployment {
+  const status = mapRawStatus(row.status);
+  const aliasId = row.alias_id || row.id;
+  return {
+    id: row.id,
+    userId: row.user_id || null,
+    userEmail: row.user_email || null,
+    repoUrl: row.repo_url,
+    repoName: row.repo_name,
+    rootDir: row.root_dir || '',
+    branch: row.branch || undefined,
+    aliasId,
+    redeployOf: row.redeploy_of || undefined,
+    expiresAt: row.expires_at || null,
+    status,
+    createdAt: row.created_at,
+    duration: typeof row.duration === 'number' ? row.duration : undefined,
+    url: row.url || (status === 'LIVE' ? getDeploymentUrl(aliasId) : undefined),
+    snapshotUrl: row.snapshot_url || getDeploymentUrl(row.id),
+    logs: [],
+  };
+}
+
 export async function fetchCloudDeployments(accessToken: string): Promise<{
   deployments: Deployment[];
   activeByAlias: Record<string, string>;
@@ -289,33 +312,44 @@ export async function fetchCloudDeployments(accessToken: string): Promise<{
     activeByAlias: Record<string, string>;
   };
 
-  const mapped: Deployment[] = (data.deployments || []).map((row) => {
-    const status = mapRawStatus(row.status);
-    const aliasId = row.alias_id || row.id;
-    return {
-      id: row.id,
-      userId: row.user_id || null,
-      userEmail: row.user_email || null,
-      repoUrl: row.repo_url,
-      repoName: row.repo_name,
-      rootDir: row.root_dir || '',
-      branch: row.branch || undefined,
-      aliasId,
-      redeployOf: row.redeploy_of || undefined,
-      expiresAt: row.expires_at || null,
-      status,
-      createdAt: row.created_at,
-      duration: typeof row.duration === 'number' ? row.duration : undefined,
-      url:
-        row.url ||
-        (status === 'LIVE' ? getDeploymentUrl(aliasId) : undefined),
-      snapshotUrl: row.snapshot_url || getDeploymentUrl(row.id),
-      logs: [],
-    };
+  return {
+    deployments: (data.deployments || []).map(mapCloudDeploymentRow),
+    activeByAlias: data.activeByAlias || {},
+  };
+}
+
+export interface MigrateGuestResult {
+  migratedIds: string[];
+  deletedIds: string[];
+  missingIds: string[];
+  deployments: Deployment[];
+  activeByAlias: Record<string, string>;
+}
+
+export async function migrateGuestDeployments(
+  migrateIds: string[],
+  deleteIds: string[]
+): Promise<MigrateGuestResult> {
+  const authHeaders = await getAuthHeaders();
+  const res = await fetch(`${API_BASE}/deployments/migrate`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...authHeaders,
+    },
+    body: JSON.stringify({ migrateIds, deleteIds }),
   });
 
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to migrate guest deployments');
+  }
+
   return {
-    deployments: mapped,
+    migratedIds: data.migratedIds || [],
+    deletedIds: data.deletedIds || [],
+    missingIds: data.missingIds || [],
+    deployments: (data.deployments || []).map(mapCloudDeploymentRow),
     activeByAlias: data.activeByAlias || {},
   };
 }

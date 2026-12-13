@@ -7,7 +7,7 @@ import { randomBytes } from "crypto";
 import { fileURLToPath } from "url";
 import { simpleGit } from "simple-git";
 import { createClient } from "redis";
-import { deleteS3Prefix, uploadFile } from "./aws.js";
+import { deleteS3Prefix, moveS3Prefix, uploadFile } from "./aws.js";
 import { getAllFiles } from "./file.js";
 import { DeploymentLogger, type LogPayload, type StatusPayload } from "./logs.js";
 import {
@@ -462,17 +462,10 @@ function sortProjects(projects: DetectedProject[]): DetectedProject[] {
     });
 }
 
-app.get("/deployments", async (req, res) => {
-    const user = await verifyAccessToken(extractToken(req));
-    if (!user) {
-        res.status(401).json({ error: "Sign in to load your saved deployments." });
-        return;
-    }
-
-    const result = await fetchUserDeployments(user.id);
+async function getEnrichedUserDeployments(userId: string) {
+    const result = await fetchUserDeployments(userId);
     const rows = result.deployments as Array<Record<string, any>>;
 
-    // Merge real-time Redis state so stale DB rows never overwrite live build progress/urls
     const enrichedRows = await Promise.all(
         rows.map(async (row) => {
             const id = typeof row.id === "string" ? row.id : "";
@@ -502,7 +495,6 @@ app.get("/deployments", async (req, res) => {
                 expires_at: meta.expiresAt || row.expires_at || null,
             };
 
-            // Self-heal Supabase if worker completed in Redis while DB stayed in an earlier status
             if (
                 (liveStatus === "live" || liveStatus === "failed") &&
                 row.status !== liveStatus
@@ -521,9 +513,148 @@ app.get("/deployments", async (req, res) => {
         })
     );
 
-    res.json({
+    return {
         deployments: enrichedRows,
         activeByAlias: result.activeByAlias,
+    };
+}
+
+app.get("/deployments", async (req, res) => {
+    const user = await verifyAccessToken(extractToken(req));
+    if (!user) {
+        res.status(401).json({ error: "Sign in to load your saved deployments." });
+        return;
+    }
+
+    const enriched = await getEnrichedUserDeployments(user.id);
+    res.json(enriched);
+});
+
+app.post("/deployments/migrate", async (req, res) => {
+    const user = await verifyAccessToken(extractToken(req));
+    if (!user) {
+        res.status(401).json({ error: "Sign in to migrate guest deployments." });
+        return;
+    }
+
+    const rawMigrate: unknown[] = Array.isArray(req.body?.migrateIds) ? req.body.migrateIds : [];
+    const rawDelete: unknown[] = Array.isArray(req.body?.deleteIds) ? req.body.deleteIds : [];
+
+    const migrateIds: string[] = Array.from(
+        new Set<string>(
+            rawMigrate
+                .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+                .map((v) => v.trim())
+        )
+    ).slice(0, 50);
+
+    const migrateSet = new Set(migrateIds);
+    const deleteIds: string[] = Array.from(
+        new Set<string>(
+            rawDelete
+                .filter(
+                    (v): v is string =>
+                        typeof v === "string" && v.trim().length > 0 && !migrateSet.has(v.trim())
+                )
+                .map((v) => v.trim())
+        )
+    ).slice(0, 50);
+
+    const migratedIds: string[] = [];
+    const deletedIds: string[] = [];
+    const missingIds: string[] = [];
+
+    const targetPrefix = buildOwnerPrefix(user);
+
+    for (const id of migrateIds) {
+        const [redisStatus, meta] = await Promise.all([
+            subscriber.hGet("status", id),
+            subscriber.hGetAll(`deployment:${id}`),
+        ]);
+
+        if (!meta.status && !redisStatus) {
+            missingIds.push(id);
+            continue;
+        }
+
+        // Security guard: never allow claiming another user's deployment
+        if (meta.userId && meta.userId !== user.id) {
+            continue;
+        }
+
+        if (meta.userId === user.id) {
+            migratedIds.push(id);
+            continue;
+        }
+
+        const currentStatus = redisStatus || meta.status || "cloning";
+        const isTerminal = currentStatus === "live" || currentStatus === "failed";
+        const oldPrefix = meta.s3Prefix || "";
+        let finalPrefix = oldPrefix;
+
+        await publisher.zRem("expiring-deployments", id);
+
+        if (isTerminal && oldPrefix !== targetPrefix) {
+            const oldOutput = oldPrefix ? `${oldPrefix}/output/${id}/` : `output/${id}/`;
+            const newOutput = `${targetPrefix}/output/${id}/`;
+            const oldDist = oldPrefix ? `${oldPrefix}/dist/${id}/` : `dist/${id}/`;
+            const newDist = `${targetPrefix}/dist/${id}/`;
+
+            try {
+                await moveS3Prefix(oldOutput, newOutput);
+                await moveS3Prefix(oldDist, newDist);
+                if (currentStatus === "live") {
+                    await publisher.set(`dist-prefix:${id}`, `${targetPrefix}/dist/${id}`);
+                }
+                finalPrefix = targetPrefix;
+            } catch (err) {
+                console.error(`[Migrate R2 Move Error] ${id}:`, err);
+            }
+        }
+
+        const aliasId = meta.aliasId || id;
+        await publisher.hSet(`deployment:${id}`, {
+            userId: user.id,
+            userEmail: user.email || "",
+            s3Prefix: finalPrefix,
+            expiresAt: "",
+        });
+
+        await updateDeploymentRecord(id, {
+            user_id: user.id,
+            user_email: user.email || null,
+            expires_at: null,
+        });
+
+        const currentAliasTarget = await subscriber.get(`alias:${aliasId}`);
+        if (currentAliasTarget === id) {
+            await upsertActiveAliasRecord(aliasId, id, user.id);
+        }
+
+        migratedIds.push(id);
+    }
+
+    for (const id of deleteIds) {
+        const meta = await subscriber.hGetAll(`deployment:${id}`);
+        if (!meta.status) {
+            missingIds.push(id);
+            continue;
+        }
+        // Only purge unowned guest deployments via migration cleanup
+        if (meta.userId) {
+            continue;
+        }
+        await purgeDeployment(id);
+        deletedIds.push(id);
+    }
+
+    const enriched = await getEnrichedUserDeployments(user.id);
+    res.json({
+        migratedIds,
+        deletedIds,
+        missingIds,
+        deployments: enriched.deployments,
+        activeByAlias: enriched.activeByAlias,
     });
 });
 
