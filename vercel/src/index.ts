@@ -967,13 +967,25 @@ app.post("/deploy", async (req, res) => {
 
         if (isGuest) {
             const allowed = await checkRateLimit(
-                `ratelimit:deploy:guest:${getClientIp(req)}`,
+                `ratelimit:deploy:day:guest:${getClientIp(req)}`,
                 2,
-                60 * 60
+                24 * 60 * 60
             );
             if (!allowed) {
                 res.status(429).json({
-                    error: "Guest limit reached (2 deployments/hour). Sign in for higher limits and permanent hosting.",
+                    error: "Guest limit reached (2 deployments/day). Sign in for higher limits and permanent hosting.",
+                });
+                return;
+            }
+        } else {
+            const allowed = await checkRateLimit(
+                `ratelimit:deploy:day:user:${user.id}`,
+                4,
+                24 * 60 * 60
+            );
+            if (!allowed) {
+                res.status(429).json({
+                    error: "Account deployment limit reached (4 deployments/day). Try again tomorrow.",
                 });
                 return;
             }
