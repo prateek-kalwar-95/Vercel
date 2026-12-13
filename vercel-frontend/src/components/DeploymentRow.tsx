@@ -15,6 +15,7 @@ import { Deployment } from '../store/useStore';
 import { ProjectIcon } from './ProjectIcon';
 import { DeploymentStatus } from './DeploymentStatus';
 import { ActionMenu, ActionMenuItem } from './ui/ActionMenu';
+import { GitHubIcon } from './ui/GitHubIcon';
 
 interface DeploymentRowProps {
   deployment: Deployment;
@@ -152,6 +153,17 @@ export function DeploymentRow({
               <span className="text-[14px] font-medium text-[#FAFAFA] truncate">
                 {deployment.repoName}
               </span>
+              <a
+                href={deployment.repoUrl}
+                target="_blank"
+                rel="noreferrer"
+                onClick={(e) => e.stopPropagation()}
+                title="Open source code on GitHub"
+                aria-label="Open source code on GitHub"
+                className="inline-flex items-center justify-center p-1 rounded-[6px] text-[#85858D] hover:text-[#FAFAFA] hover:bg-[#1C1C1C] transition-colors duration-150 shrink-0"
+              >
+                <GitHubIcon size={14} />
+              </a>
               {isActiveProduction && (
                 <span className="inline-flex items-center gap-1 rounded-full border border-[#3B82F6]/30 bg-[#3B82F6]/10 px-2 py-0.5 text-[11px] font-medium text-[#3B82F6] shrink-0">
                   Production

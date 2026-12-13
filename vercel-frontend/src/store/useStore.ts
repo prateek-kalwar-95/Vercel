@@ -10,6 +10,16 @@ export type DeploymentStatus =
   | 'LIVE'
   | 'FAILED';
 
+const STATUS_STAGE_ORDER: Record<DeploymentStatus, number> = {
+  CLONING: 0,
+  UPLOADING: 1,
+  QUEUED: 2,
+  BUILDING: 3,
+  DEPLOYING: 4,
+  LIVE: 5,
+  FAILED: 5,
+};
+
 export interface Deployment {
   id: string;
   userId?: string | null;
@@ -101,8 +111,15 @@ export const useStore = create<AppState>()(
 
           const mergedCloud = cloudDeployments.map((cd) => {
             const local = existingById.get(cd.id);
+            const keepLocalProgress = Boolean(
+              local && STATUS_STAGE_ORDER[local.status] > STATUS_STAGE_ORDER[cd.status]
+            );
             return {
               ...cd,
+              status: keepLocalProgress && local ? local.status : cd.status,
+              url: cd.url || local?.url,
+              snapshotUrl: cd.snapshotUrl || local?.snapshotUrl,
+              duration: cd.duration ?? local?.duration,
               logs: local?.logs && local.logs.length > 0 ? local.logs : cd.logs,
             };
           });

@@ -383,7 +383,61 @@ app.get("/deployments", async (req, res) => {
     }
 
     const result = await fetchUserDeployments(user.id);
-    res.json(result);
+    const rows = result.deployments as Array<Record<string, any>>;
+
+    // Merge real-time Redis state so stale DB rows never overwrite live build progress/urls
+    const enrichedRows = await Promise.all(
+        rows.map(async (row) => {
+            const id = typeof row.id === "string" ? row.id : "";
+            if (!id) return row;
+
+            const [redisStatus, meta] = await Promise.all([
+                subscriber.hGet("status", id),
+                subscriber.hGetAll(`deployment:${id}`),
+            ]);
+
+            const liveStatus = redisStatus || meta.status || row.status;
+            const aliasId = meta.aliasId || row.alias_id || id;
+            const activeTarget = aliasId ? await subscriber.get(`alias:${aliasId}`) : null;
+            if (activeTarget) {
+                result.activeByAlias[aliasId] = activeTarget;
+            }
+
+            const mergedRow: Record<string, any> = {
+                ...row,
+                status: liveStatus,
+                alias_id: aliasId,
+                url: meta.url || row.url || null,
+                snapshot_url: meta.snapshotUrl || row.snapshot_url || null,
+                duration: meta.duration ? Number(meta.duration) : row.duration ?? null,
+                error: meta.error || row.error || null,
+                user_email: meta.userEmail || row.user_email || null,
+                expires_at: meta.expiresAt || row.expires_at || null,
+            };
+
+            // Self-heal Supabase if worker completed in Redis while DB stayed in an earlier status
+            if (
+                (liveStatus === "live" || liveStatus === "failed") &&
+                row.status !== liveStatus
+            ) {
+                void updateDeploymentRecord(id, {
+                    status: liveStatus,
+                    url: mergedRow.url,
+                    snapshot_url: mergedRow.snapshot_url,
+                    alias_id: aliasId,
+                    duration: mergedRow.duration,
+                    error: mergedRow.error,
+                });
+            }
+
+            return mergedRow;
+        })
+    );
+
+    res.json({
+        deployments: enrichedRows,
+        activeByAlias: result.activeByAlias,
+    });
 });
 
 app.post("/github/connect", async (req, res) => {

@@ -18,6 +18,7 @@ import { Deployment } from '../../store/useStore';
 import { DeploymentStatus } from '../DeploymentStatus';
 import { Button } from '../ui/Button';
 import { ActionMenu, ActionMenuItem } from '../ui/ActionMenu';
+import { GitHubIcon } from '../ui/GitHubIcon';
 
 interface DeploymentHeaderProps {
   deployment: Deployment;
@@ -160,7 +161,7 @@ export function DeploymentHeader({
             {ttlText && (
               <span className="inline-flex items-center gap-1 rounded-full border border-[#292929] bg-[#171717] px-2.5 py-0.5 text-[11px] font-mono text-[#A1A1AA]">
                 <Clock className="h-3 w-3 text-[#FBBF24]" />
-                Guest · {ttlText}
+                {deployment.userId ? ttlText : `Guest · ${ttlText}`}
               </span>
             )}
           </div>
@@ -205,6 +206,17 @@ export function DeploymentHeader({
 
         {/* Right-aligned actions */}
         <div className="flex items-center gap-2.5 shrink-0">
+          <a
+            href={deployment.repoUrl}
+            target="_blank"
+            rel="noreferrer"
+            title="Open source code on GitHub"
+            aria-label="Open source code on GitHub"
+            className="inline-flex h-9 w-9 items-center justify-center rounded-[8px] border border-[#292929] bg-[#111111] text-[#A1A1AA] hover:text-[#FAFAFA] hover:border-[#404040] hover:bg-[#171717] transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6]"
+          >
+            <GitHubIcon size={16} />
+          </a>
+
           <Button
             type="button"
             variant="outline"
