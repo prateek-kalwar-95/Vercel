@@ -151,6 +151,33 @@ export async function deleteActiveAliasRecord(aliasId: string): Promise<void> {
     }
 }
 
+export async function getActiveAliasOwner(
+    aliasId: string
+): Promise<{ deploymentId: string; userId: string | null } | null> {
+    const supabase = getSupabaseAdmin();
+    if (!supabase) return null;
+
+    const { data, error } = await supabase
+        .from("active_aliases")
+        .select("deployment_id, user_id")
+        .eq("alias_id", aliasId)
+        .maybeSingle();
+
+    if (error) {
+        console.error(`[Supabase Alias Lookup ${aliasId} Error]`, error.message);
+        return null;
+    }
+
+    if (!data || typeof data.deployment_id !== "string") {
+        return null;
+    }
+
+    return {
+        deploymentId: data.deployment_id,
+        userId: typeof data.user_id === "string" ? data.user_id : null,
+    };
+}
+
 export async function fetchUserDeployments(userId: string) {
     const supabase = getSupabaseAdmin();
     if (!supabase) return { deployments: [], activeByAlias: {} as Record<string, string> };

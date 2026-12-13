@@ -14,6 +14,7 @@ import {
     deleteActiveAliasRecord,
     deleteDeploymentRecord,
     fetchUserDeployments,
+    getActiveAliasOwner,
     insertDeploymentRecord,
     updateDeploymentRecord,
     upsertActiveAliasRecord,
@@ -71,6 +72,64 @@ function buildOwnerPrefix(user?: AuthenticatedUser | null): string {
     const raw = (user.email || user.id).trim().toLowerCase();
     const safe = raw.replace(/[^a-z0-9@._+-]/g, "_").replace(/\.{2,}/g, ".");
     return `users/${safe || user.id}`;
+}
+
+class AliasConflictError extends Error {
+    constructor(subdomain: string) {
+        super(
+            `"${subdomain}.${deployBaseDomain}" is already taken by another user. Please choose a different subdomain.`
+        );
+        this.name = "AliasConflictError";
+    }
+}
+
+async function assertAliasAvailable(
+    aliasId: string,
+    requesterUserId: string | null,
+    options: { currentDeploymentId?: string | undefined; allowGuestRedeployId?: string | undefined } = {}
+): Promise<void> {
+    const [redisTargetId, directDeploymentMeta, dbOwner] = await Promise.all([
+        subscriber.get(`alias:${aliasId}`),
+        subscriber.hGetAll(`deployment:${aliasId}`),
+        getActiveAliasOwner(aliasId),
+    ]);
+
+    const existingTargetId =
+        redisTargetId ||
+        dbOwner?.deploymentId ||
+        (directDeploymentMeta.status ? aliasId : null);
+
+    if (!existingTargetId) {
+        return;
+    }
+
+    if (options.currentDeploymentId && existingTargetId === options.currentDeploymentId) {
+        return;
+    }
+
+    const targetMeta =
+        existingTargetId === aliasId && directDeploymentMeta.status
+            ? directDeploymentMeta
+            : await subscriber.hGetAll(`deployment:${existingTargetId}`);
+
+    const ownerUserId = targetMeta.userId || dbOwner?.userId || null;
+
+    if (ownerUserId) {
+        if (!requesterUserId || ownerUserId !== requesterUserId) {
+            throw new AliasConflictError(aliasId);
+        }
+        return;
+    }
+
+    // Active guest deployment holds this alias: allow only when redeploying that same guest build
+    if (
+        options.allowGuestRedeployId &&
+        (existingTargetId === options.allowGuestRedeployId || aliasId === options.allowGuestRedeployId)
+    ) {
+        return;
+    }
+
+    throw new AliasConflictError(aliasId);
 }
 
 function getClientIp(req: express.Request): string {
@@ -909,12 +968,12 @@ app.post("/deploy", async (req, res) => {
         if (isGuest) {
             const allowed = await checkRateLimit(
                 `ratelimit:deploy:guest:${getClientIp(req)}`,
-                5,
+                2,
                 60 * 60
             );
             if (!allowed) {
                 res.status(429).json({
-                    error: "Guest limit reached (5 deployments/hour). Sign in for higher limits and permanent hosting.",
+                    error: "Guest limit reached (2 deployments/hour). Sign in for higher limits and permanent hosting.",
                 });
                 return;
             }
@@ -929,12 +988,19 @@ app.post("/deploy", async (req, res) => {
                 : parsed.branch;
 
         const projectId = generateRandomId();
-        const rawAlias =
-            typeof req.body?.aliasId === "string" && req.body.aliasId.trim()
-                ? normalizeSubdomain(req.body.aliasId)
-                : projectId;
+        const hasRequestedAlias =
+            typeof req.body?.aliasId === "string" && req.body.aliasId.trim().length > 0;
+        const rawAlias = hasRequestedAlias
+            ? normalizeSubdomain(req.body.aliasId)
+            : projectId;
         const redeployOf =
             typeof req.body?.redeployOf === "string" ? req.body.redeployOf.trim() : "";
+
+        if (hasRequestedAlias) {
+            await assertAliasAvailable(rawAlias, user?.id || null, {
+                allowGuestRedeployId: redeployOf || undefined,
+            });
+        }
 
         const rawTtl =
             req.body?.ttlMinutes === null || req.body?.ttlMinutes === undefined || req.body?.ttlMinutes === ""
@@ -1027,7 +1093,7 @@ app.post("/deploy", async (req, res) => {
         );
     } catch (error) {
         const message = error instanceof Error ? error.message : "Invalid deployment request.";
-        res.status(400).json({ error: message });
+        res.status(error instanceof AliasConflictError ? 409 : 400).json({ error: message });
     }
 });
 
@@ -1224,6 +1290,8 @@ app.post("/deployments/:id/promote", async (req, res) => {
                 ? normalizeSubdomain(req.body.aliasId)
                 : meta.aliasId || id;
 
+        await assertAliasAvailable(aliasId, user.id, { currentDeploymentId: id });
+
         const url = buildDeployUrl(aliasId);
         await publisher.set(`alias:${aliasId}`, id);
         await publisher.hSet(`deployment:${id}`, { aliasId, url });
@@ -1237,7 +1305,7 @@ app.post("/deployments/:id/promote", async (req, res) => {
         });
     } catch (error) {
         const message = error instanceof Error ? error.message : "Failed to promote deployment.";
-        res.status(400).json({ error: message });
+        res.status(error instanceof AliasConflictError ? 409 : 400).json({ error: message });
     }
 });
 
@@ -1280,6 +1348,8 @@ app.post("/deployments/:id/domain", async (req, res) => {
             return;
         }
 
+        await assertAliasAvailable(subdomain, user.id, { currentDeploymentId: id });
+
         const url = buildDeployUrl(subdomain);
         await publisher.set(`alias:${subdomain}`, id);
         await publisher.hSet(`deployment:${id}`, { aliasId: subdomain, url });
@@ -1293,7 +1363,7 @@ app.post("/deployments/:id/domain", async (req, res) => {
         });
     } catch (error) {
         const message = error instanceof Error ? error.message : "Failed to assign domain.";
-        res.status(400).json({ error: message });
+        res.status(error instanceof AliasConflictError ? 409 : 400).json({ error: message });
     }
 });
 
