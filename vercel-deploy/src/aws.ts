@@ -74,13 +74,17 @@ const OUTPUT_CANDIDATES = ["dist", "build", "out"];
 function resolveBuildOutputDir(baseDir: string, rootDir: string): string {
     for (const candidate of OUTPUT_CANDIDATES) {
         const candidatePath = path.join(baseDir, candidate);
-        if (fs.existsSync(candidatePath) && fs.statSync(candidatePath).isDirectory()) {
+        if (
+            fs.existsSync(candidatePath) &&
+            !fs.lstatSync(candidatePath).isSymbolicLink() &&
+            fs.statSync(candidatePath).isDirectory()
+        ) {
             return candidatePath;
         }
     }
 
     const indexHtmlPath = path.join(baseDir, "index.html");
-    if (fs.existsSync(indexHtmlPath)) {
+    if (fs.existsSync(indexHtmlPath) && !fs.lstatSync(indexHtmlPath).isSymbolicLink()) {
         return baseDir;
     }
 
@@ -90,9 +94,13 @@ function resolveBuildOutputDir(baseDir: string, rootDir: string): string {
 }
 
 export async function copyFinalDist(id: string, rootDir = "", s3Prefix = ""): Promise<string> {
-    const baseDir = rootDir
-        ? path.join(process.cwd(), "dist", "output", id, rootDir)
-        : path.join(process.cwd(), "dist", "output", id);
+    const outputRoot = path.resolve(process.cwd(), "dist", "output", id);
+    const cleanRoot = rootDir.trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+    const baseDir = cleanRoot ? path.resolve(outputRoot, cleanRoot) : outputRoot;
+
+    if (baseDir !== outputRoot && !baseDir.startsWith(outputRoot + path.sep)) {
+        throw new Error(`Invalid output directory path: "${rootDir}".`);
+    }
 
     const folderPath = resolveBuildOutputDir(baseDir, rootDir);
     const allFiles = getAllFiles(folderPath);
@@ -115,13 +123,16 @@ const getAllFiles = (folderPath: string): string[] => {
 
     const allFilesAndFolders = fs.readdirSync(folderPath, { withFileTypes: true });
     allFilesAndFolders.forEach((entry) => {
-        if (IGNORED_UPLOAD_DIRS.has(entry.name)) {
+        if (IGNORED_UPLOAD_DIRS.has(entry.name) || entry.isSymbolicLink()) {
             return;
         }
         const fullFilePath = path.join(folderPath, entry.name);
+        if (fs.lstatSync(fullFilePath).isSymbolicLink()) {
+            return;
+        }
         if (entry.isDirectory()) {
             response = response.concat(getAllFiles(fullFilePath));
-        } else {
+        } else if (entry.isFile()) {
             response.push(fullFilePath);
         }
     });
