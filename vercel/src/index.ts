@@ -50,9 +50,11 @@ const pubsub = publisher.duplicate();
 pubsub.on("error", (err) => console.error("[Redis PubSub Error]", err));
 await pubsub.connect();
 
-const corsOrigins = process.env.CORS_ORIGIN
-    ? process.env.CORS_ORIGIN.split(",").map((origin) => origin.trim()).filter(Boolean)
-    : "*";
+const rawCorsOrigin = process.env.CORS_ORIGIN?.trim();
+const corsOrigins =
+    !rawCorsOrigin || rawCorsOrigin === "*"
+        ? "*"
+        : rawCorsOrigin.split(",").map((origin) => origin.trim()).filter(Boolean);
 
 const deployProtocol = process.env.DEPLOY_PROTOCOL || "http";
 const deployBaseDomain = process.env.DEPLOY_BASE_DOMAIN || "localhost:3001";
