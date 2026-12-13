@@ -14,6 +14,7 @@ import { EmptyState } from '../components/EmptyState';
 import { DeploymentHeader } from '../components/deployment/DeploymentHeader';
 import { DeploymentMetadata } from '../components/deployment/DeploymentMetadata';
 import { DeploymentTimeline } from '../components/deployment/DeploymentTimeline';
+import { EnvironmentVariablesPanel } from '../components/deployment/EnvironmentVariablesPanel';
 import { BuildLogViewer } from '../components/deployment/BuildLogViewer';
 import { Skeleton } from '../components/SkeletonLoader';
 
@@ -424,6 +425,12 @@ export function DeploymentDetail() {
           isTerminal={isTerminal}
         />
       </div>
+
+      <EnvironmentVariablesPanel
+        deploymentId={deployment.id}
+        onRedeploy={() => void handleRedeploy()}
+        isRedeploying={isRedeploying}
+      />
 
       <AssignDomainModal
         deployment={assignDomainOpen ? deployment : null}

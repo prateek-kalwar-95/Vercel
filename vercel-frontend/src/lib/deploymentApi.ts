@@ -54,11 +54,51 @@ export const USER_TTL_OPTIONS: TtlOption[] = [
   { minutes: 2880, label: '2 days (Max)' },
 ];
 
+export interface EnvVarDraft {
+  key: string;
+  value: string;
+  isSecret: boolean;
+  keepExistingSecret?: boolean;
+}
+
+export interface DeploymentEnvVarItem {
+  key: string;
+  value: string;
+  isSecret: boolean;
+  updatedAt?: string;
+}
+
+export function parseDotEnvText(rawText: string): EnvVarDraft[] {
+  const parsed: EnvVarDraft[] = [];
+  for (const rawLine of rawText.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const withoutExport = trimmed.startsWith('export ') ? trimmed.slice(7).trim() : trimmed;
+    const eqIndex = withoutExport.indexOf('=');
+    if (eqIndex <= 0) continue;
+
+    const key = withoutExport.slice(0, eqIndex).trim();
+    let value = withoutExport.slice(eqIndex + 1).trim();
+    if (
+      (value.startsWith('"') && value.endsWith('"') && value.length >= 2) ||
+      (value.startsWith("'") && value.endsWith("'") && value.length >= 2)
+    ) {
+      value = value.slice(1, -1);
+    }
+
+    if (key) {
+      parsed.push({ key, value, isSecret: false });
+    }
+  }
+  return parsed;
+}
+
 export interface CreateDeploymentInput {
   repoUrl: string;
   rootDir: string;
   branch?: string;
   ttlMinutes?: number | null;
+  envVars?: EnvVarDraft[];
 }
 
 export interface CreateDeploymentResult {
@@ -84,6 +124,7 @@ export async function createDeployment(
       rootDir: input.rootDir === '.' ? '' : input.rootDir,
       branch: input.branch?.trim() || undefined,
       ttlMinutes: input.ttlMinutes ?? null,
+      envVars: input.envVars && input.envVars.length > 0 ? input.envVars : undefined,
     }),
   });
 
@@ -401,4 +442,36 @@ export async function fetchGitHubRepos(): Promise<{
     throw err;
   }
   return data as { username: string; repos: GitHubRepoItem[] };
+}
+
+export async function fetchDeploymentEnvVars(id: string): Promise<DeploymentEnvVarItem[]> {
+  const authHeaders = await getAuthHeaders();
+  const res = await fetch(`${API_BASE}/deployments/${encodeURIComponent(id)}/env`, {
+    headers: authHeaders,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to load environment variables');
+  }
+  return (data.items || []) as DeploymentEnvVarItem[];
+}
+
+export async function saveDeploymentEnvVars(
+  id: string,
+  items: EnvVarDraft[]
+): Promise<DeploymentEnvVarItem[]> {
+  const authHeaders = await getAuthHeaders();
+  const res = await fetch(`${API_BASE}/deployments/${encodeURIComponent(id)}/env`, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      ...authHeaders,
+    },
+    body: JSON.stringify({ items }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to save environment variables');
+  }
+  return (data.items || []) as DeploymentEnvVarItem[];
 }

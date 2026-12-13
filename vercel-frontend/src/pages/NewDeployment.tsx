@@ -19,6 +19,7 @@ import { useStore } from '../store/useStore';
 import { useToast } from '../store/useToast';
 import {
   createDeployment,
+  EnvVarDraft,
   fetchGitHubRepos,
   GitHubRepoItem,
   inspectRepository,
@@ -96,6 +97,7 @@ export function NewDeployment() {
   const [useCustomDir, setUseCustomDir] = useState(false);
   const [branch, setBranch] = useState('');
   const [ttlMinutes, setTtlMinutes] = useState<number | null>(null);
+  const [envVars, setEnvVars] = useState<EnvVarDraft[]>([]);
   const [apiError, setApiError] = useState<string | null>(null);
 
   const accountMenuRef = useRef<HTMLDivElement>(null);
@@ -236,6 +238,7 @@ export function NewDeployment() {
         rootDir: effectiveDir,
         branch,
         ttlMinutes,
+        envVars: envVars.filter((v) => v.key.trim().length > 0),
       });
 
       const cleanUrl = data.cloneUrl.replace(/\.git$/i, '');
@@ -384,6 +387,7 @@ export function NewDeployment() {
               branch={branch}
               ttlMinutes={ttlMinutes}
               isSignedIn={Boolean(user)}
+              envVars={envVars}
               onSelectDir={(dir) => {
                 setSelectedDir(dir);
                 setUseCustomDir(false);
@@ -392,6 +396,7 @@ export function NewDeployment() {
               onToggleCustomDir={() => setUseCustomDir((prev) => !prev)}
               onChangeBranch={setBranch}
               onChangeTtlMinutes={setTtlMinutes}
+              onChangeEnvVars={setEnvVars}
             />
 
             {apiError && (

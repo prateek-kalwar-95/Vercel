@@ -28,7 +28,9 @@ import {
     normalizeRootDir,
     normalizeSubdomain,
     parseRepoUrl,
+    sanitizeEnvVars,
     type DetectedProject,
+    type StoredEnvVarItem,
 } from "./utils.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -281,6 +283,7 @@ async function purgeDeployment(
     await Promise.all([
         publisher.hDel("status", id),
         publisher.del(`deployment:${id}`),
+        publisher.del(`deployment-env:${id}`),
         publisher.del(`logs:${id}`),
         publisher.del(`dist-prefix:${id}`),
         publisher.zRem("expiring-deployments", id),
@@ -1070,6 +1073,27 @@ app.post("/deploy", async (req, res) => {
         const s3Prefix = buildOwnerPrefix(user);
         const userEmail = user?.email || null;
 
+        let resolvedEnvItems: StoredEnvVarItem[] = [];
+        if (req.body?.envVars !== undefined) {
+            resolvedEnvItems = sanitizeEnvVars(req.body.envVars);
+        } else if (redeployOf) {
+            const parentMeta = await subscriber.hGetAll(`deployment:${redeployOf}`);
+            const parentAccess = await authorizeDeploymentAccess(req, parentMeta);
+            if (parentAccess.allowed) {
+                const rawParentEnv = await subscriber.get(`deployment-env:${redeployOf}`);
+                if (rawParentEnv) {
+                    try {
+                        const parsedEnv = JSON.parse(rawParentEnv) as { items?: StoredEnvVarItem[] };
+                        if (Array.isArray(parsedEnv.items)) {
+                            resolvedEnvItems = parsedEnv.items;
+                        }
+                    } catch {
+                        // Ignore malformed stored env JSON
+                    }
+                }
+            }
+        }
+
         await publisher.hSet("status", projectId, "cloning");
         await publisher.hSet(`deployment:${projectId}`, {
             repoUrl: parsed.cloneUrl,
@@ -1083,6 +1107,13 @@ app.post("/deploy", async (req, res) => {
             expiresAt: expiresAtIso || "",
             status: "cloning",
         });
+
+        if (resolvedEnvItems.length > 0) {
+            await publisher.set(
+                `deployment-env:${projectId}`,
+                JSON.stringify({ items: resolvedEnvItems })
+            );
+        }
 
         if (expiresAtMs) {
             await publisher.zAdd("expiring-deployments", {
@@ -1414,6 +1445,98 @@ app.post("/deployments/:id/domain", async (req, res) => {
     } catch (error) {
         const message = error instanceof Error ? error.message : "Failed to assign domain.";
         res.status(error instanceof AliasConflictError ? 409 : 400).json({ error: message });
+    }
+});
+
+function maskEnvItemsForResponse(items: StoredEnvVarItem[]) {
+    return items.map((item) => ({
+        key: item.key,
+        value: item.isSecret ? "" : item.value,
+        isSecret: item.isSecret,
+        updatedAt: item.updatedAt,
+    }));
+}
+
+app.get("/deployments/:id/env", async (req, res) => {
+    const id = req.params.id?.trim();
+    if (!id) {
+        res.status(400).json({ error: "Missing deployment id." });
+        return;
+    }
+
+    const meta = await subscriber.hGetAll(`deployment:${id}`);
+    if (!meta.status) {
+        res.status(404).json({ error: `Deployment "${id}" not found.` });
+        return;
+    }
+
+    const access = await authorizeDeploymentAccess(req, meta);
+    if (!access.allowed) {
+        res.status(access.statusCode).json({ error: access.error });
+        return;
+    }
+
+    const rawEnv = await subscriber.get(`deployment-env:${id}`);
+    let items: StoredEnvVarItem[] = [];
+    if (rawEnv) {
+        try {
+            const parsed = JSON.parse(rawEnv) as { items?: StoredEnvVarItem[] };
+            if (Array.isArray(parsed.items)) {
+                items = parsed.items;
+            }
+        } catch {
+            items = [];
+        }
+    }
+
+    res.json({ items: maskEnvItemsForResponse(items) });
+});
+
+app.put("/deployments/:id/env", async (req, res) => {
+    try {
+        const id = req.params.id?.trim();
+        if (!id) {
+            res.status(400).json({ error: "Missing deployment id." });
+            return;
+        }
+
+        const meta = await subscriber.hGetAll(`deployment:${id}`);
+        if (!meta.status) {
+            res.status(404).json({ error: `Deployment "${id}" not found.` });
+            return;
+        }
+
+        const access = await authorizeDeploymentAccess(req, meta);
+        if (!access.allowed) {
+            res.status(access.statusCode).json({ error: access.error });
+            return;
+        }
+
+        const rawExisting = await subscriber.get(`deployment-env:${id}`);
+        const existingByKey: Record<string, StoredEnvVarItem> = {};
+        if (rawExisting) {
+            try {
+                const parsed = JSON.parse(rawExisting) as { items?: StoredEnvVarItem[] };
+                for (const item of parsed.items || []) {
+                    existingByKey[item.key] = item;
+                }
+            } catch {
+                // Ignore malformed stored JSON
+            }
+        }
+
+        const sanitized = sanitizeEnvVars(req.body?.items ?? req.body?.envVars ?? [], existingByKey);
+        if (sanitized.length === 0) {
+            await publisher.del(`deployment-env:${id}`);
+        } else {
+            await publisher.set(`deployment-env:${id}`, JSON.stringify({ items: sanitized }));
+        }
+
+        res.json({ items: maskEnvItemsForResponse(sanitized) });
+    } catch (error) {
+        const message =
+            error instanceof Error ? error.message : "Failed to save environment variables.";
+        res.status(400).json({ error: message });
     }
 });
 

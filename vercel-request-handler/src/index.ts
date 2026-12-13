@@ -22,10 +22,40 @@ await redisClient.connect();
 
 const app = express();
 
+const MIME_TYPES: Record<string, string> = {
+    ".html": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".mjs": "application/javascript; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".ico": "image/x-icon",
+    ".woff2": "font/woff2",
+    ".woff": "font/woff",
+    ".txt": "text/plain; charset=utf-8",
+    ".wasm": "application/wasm",
+};
+
+function getMimeType(filePath: string): string {
+    const ext = path.posix.extname(filePath).toLowerCase();
+    return MIME_TYPES[ext] || "application/octet-stream";
+}
+
 app.get(/(.*)/, async (req, res) => {
     const host = req.hostname.toLowerCase();
     const subdomain = host.split(".")[0] || "";
-    let filePath = req.path;
+    const normalizedReqPath = path.posix.normalize(req.path || "/");
+    if (normalizedReqPath.split("/").includes("..")) {
+        res.status(400).send("Invalid path.");
+        return;
+    }
+
+    const filePath = normalizedReqPath === "/" ? "/index.html" : normalizedReqPath;
 
     // Resolve alias pointer in Redis (e.g. alias:mpnzb -> 8prkx); falls back to subdomain
     const resolvedId = (subdomain && (await redisClient.get(`alias:${subdomain}`))) || subdomain;
@@ -34,10 +64,6 @@ app.get(/(.*)/, async (req, res) => {
         `dist/${resolvedId}`;
 
     console.log(`[Request] Host: ${host}, Subdomain: ${subdomain}, Resolved ID: ${resolvedId}, Prefix: ${distPrefix}, Path: ${filePath}`);
-
-    if (filePath === "/") {
-        filePath = "/index.html";
-    }
 
     const r2Key = `${distPrefix}${filePath}`;
 
@@ -50,20 +76,29 @@ app.get(/(.*)/, async (req, res) => {
             .promise();
 
         console.log(`[S3] Successfully fetched: ${r2Key}`);
-
-        let type = "application/octet-stream";
-        if (filePath.endsWith(".html")) type = "text/html";
-        else if (filePath.endsWith(".css")) type = "text/css";
-        else if (filePath.endsWith(".js")) type = "application/javascript";
-        else if (filePath.endsWith(".json")) type = "application/json";
-        else if (filePath.endsWith(".svg")) type = "image/svg+xml";
-        else if (filePath.endsWith(".png")) type = "image/png";
-        else if (filePath.endsWith(".jpg") || filePath.endsWith(".jpeg")) type = "image/jpeg";
-        else if (filePath.endsWith(".ico")) type = "image/x-icon";
-
-        res.setHeader("Content-Type", type);
+        res.setHeader("Content-Type", getMimeType(filePath));
         res.send(content.Body);
     } catch (error) {
+        // SPA fallback: serve index.html for extensionless client-side routes (e.g. /about, /login)
+        if (!path.posix.extname(filePath)) {
+            const indexKey = `${distPrefix}/index.html`;
+            try {
+                const indexContent = await s3Client
+                    .getObject({
+                        Bucket: "vercel",
+                        Key: indexKey,
+                    })
+                    .promise();
+
+                console.log(`[S3] SPA fallback served: ${indexKey} for ${filePath}`);
+                res.setHeader("Content-Type", "text/html; charset=utf-8");
+                res.send(indexContent.Body);
+                return;
+            } catch {
+                // Fall through to 404 if index.html does not exist either
+            }
+        }
+
         console.error(`[Error] Failed to fetch ${r2Key}:`, (error as Error).message);
         res.status(404).send("File not found or Deployment not ready.");
     }

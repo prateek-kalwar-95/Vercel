@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -7,9 +7,21 @@ import {
   Folder,
   FolderGit2,
   Globe,
+  KeyRound,
+  Lock,
+  Plus,
   Server,
+  Trash2,
+  Unlock,
+  Upload,
 } from 'lucide-react';
-import { GUEST_TTL_OPTIONS, USER_TTL_OPTIONS } from '../lib/deploymentApi';
+import {
+  EnvVarDraft,
+  GUEST_TTL_OPTIONS,
+  parseDotEnvText,
+  USER_TTL_OPTIONS,
+} from '../lib/deploymentApi';
+import { Button } from './ui/Button';
 import { Input } from './ui/Input';
 
 export interface DetectedProject {
@@ -30,11 +42,13 @@ interface RepositorySelectorProps {
   branch: string;
   ttlMinutes: number | null;
   isSignedIn: boolean;
+  envVars: EnvVarDraft[];
   onSelectDir: (dir: string) => void;
   onChangeCustomDir: (dir: string) => void;
   onToggleCustomDir: () => void;
   onChangeBranch: (branch: string) => void;
   onChangeTtlMinutes: (minutes: number | null) => void;
+  onChangeEnvVars: (vars: EnvVarDraft[]) => void;
 }
 
 export function RepositorySelector({
@@ -46,15 +60,50 @@ export function RepositorySelector({
   branch,
   ttlMinutes,
   isSignedIn,
+  envVars,
   onSelectDir,
   onChangeCustomDir,
   onToggleCustomDir,
   onChangeBranch,
   onChangeTtlMinutes,
+  onChangeEnvVars,
 }: RepositorySelectorProps) {
+  const [envOpen, setEnvOpen] = useState(false);
+  const envFileRef = useRef<HTMLInputElement>(null);
+
   const activeDir = useCustomDir ? customDir.trim() || '.' : selectedDir;
   const selectedProject = projects.find((p) => p.dir === activeDir);
   const ttlOptions = isSignedIn ? USER_TTL_OPTIONS : GUEST_TTL_OPTIONS;
+  const configuredCount = envVars.filter((v) => v.key.trim().length > 0).length;
+
+  const handlePasteEnv = (e: React.ClipboardEvent<HTMLInputElement>, rowIndex: number) => {
+    const text = e.clipboardData.getData('text');
+    if (!text.includes('=') && !text.includes('\n')) return;
+    const parsed = parseDotEnvText(text);
+    if (parsed.length === 0) return;
+
+    e.preventDefault();
+    const next = [...envVars];
+    next.splice(rowIndex, 1, ...parsed);
+    onChangeEnvVars(next);
+  };
+
+  const handleImportEnvFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = parseDotEnvText(text);
+      if (parsed.length > 0) {
+        const nonEmpty = envVars.filter((v) => v.key.trim() || v.value);
+        onChangeEnvVars([...nonEmpty, ...parsed]);
+        setEnvOpen(true);
+      }
+    } catch {
+      // Ignore unreadable file
+    }
+  };
 
   return (
     <div className="space-y-4 pt-4 border-t border-[#292929]">
@@ -232,6 +281,148 @@ export function RepositorySelector({
             aria-hidden="true"
           />
         </div>
+      </div>
+
+      {/* Collapsible Pre-Deploy Environment Variables */}
+      <div className="pt-3 border-t border-[#292929] space-y-3">
+        <button
+          type="button"
+          onClick={() => {
+            setEnvOpen((prev) => !prev);
+            if (!envOpen && envVars.length === 0) {
+              onChangeEnvVars([{ key: '', value: '', isSecret: false }]);
+            }
+          }}
+          className="flex w-full items-center justify-between gap-2 text-left group"
+        >
+          <div className="flex items-center gap-2 text-[13px] font-medium text-[#FAFAFA]">
+            <KeyRound className="h-3.5 w-3.5 text-[#A1A1AA]" />
+            <span>Environment Variables</span>
+            {configuredCount > 0 && (
+              <span className="rounded-full border border-[#292929] bg-[#171717] px-2 py-0.5 text-[11px] font-mono text-[#A1A1AA]">
+                {configuredCount}
+              </span>
+            )}
+          </div>
+          <ChevronDown
+            className={`h-3.5 w-3.5 text-[#85858D] transition-transform duration-150 ${
+              envOpen ? 'rotate-180' : ''
+            }`}
+          />
+        </button>
+
+        {envOpen && (
+          <div className="space-y-2.5 rounded-[8px] border border-[#292929] bg-[#0A0A0A] p-3">
+            <p className="text-[11px] text-[#85858D]">
+              Optional <code className="font-mono text-[#A1A1AA]">VITE_*</code> /{' '}
+              <code className="font-mono text-[#A1A1AA]">REACT_APP_*</code> keys injected at
+              build time. Paste <code className="font-mono">.env</code> lines into any Key field.
+            </p>
+
+            <div className="space-y-2">
+              {envVars.map((row, idx) => (
+                <div key={idx} className="flex flex-col sm:flex-row gap-2 items-stretch sm:items-center">
+                  <Input
+                    value={row.key}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      onChangeEnvVars(
+                        envVars.map((item, i) => (i === idx ? { ...item, key: val } : item))
+                      );
+                    }}
+                    onPaste={(e) => handlePasteEnv(e, idx)}
+                    placeholder="VITE_API_URL"
+                    className="sm:w-44 font-mono text-[12px] h-9 bg-[#111111]"
+                  />
+                  <Input
+                    type={row.isSecret ? 'password' : 'text'}
+                    value={row.value}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      onChangeEnvVars(
+                        envVars.map((item, i) => (i === idx ? { ...item, value: val } : item))
+                      );
+                    }}
+                    placeholder="Value"
+                    className="flex-1 font-mono text-[12px] h-9 bg-[#111111]"
+                  />
+                  <div className="flex items-center gap-1 shrink-0 justify-end">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onChangeEnvVars(
+                          envVars.map((item, i) =>
+                            i === idx ? { ...item, isSecret: !item.isSecret } : item
+                          )
+                        )
+                      }
+                      title={
+                        row.isSecret
+                          ? 'Secret (masked after save) — click to switch to Config'
+                          : 'Config (readable after save) — click to mark as Secret'
+                      }
+                      className={`h-9 px-2 rounded-[6px] border text-[11px] inline-flex items-center gap-1 transition-colors ${
+                        row.isSecret
+                          ? 'border-[#FBBF24]/30 bg-[#FBBF24]/10 text-[#FBBF24]'
+                          : 'border-[#292929] bg-[#111111] text-[#85858D] hover:text-[#FAFAFA]'
+                      }`}
+                    >
+                      {row.isSecret ? (
+                        <Lock className="h-3 w-3" />
+                      ) : (
+                        <Unlock className="h-3 w-3" />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onChangeEnvVars(envVars.filter((_, i) => i !== idx))
+                      }
+                      aria-label="Remove variable"
+                      className="h-9 px-2 rounded-[6px] border border-[#292929] bg-[#111111] text-[#85858D] hover:text-[#F87171] hover:border-[#F87171]/30 transition-colors"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() =>
+                    onChangeEnvVars([...envVars, { key: '', value: '', isSecret: false }])
+                  }
+                  className="gap-1 h-8 text-[12px]"
+                >
+                  <Plus className="h-3 w-3" />
+                  Add
+                </Button>
+                <input
+                  ref={envFileRef}
+                  type="file"
+                  accept=".env,.txt,text/plain"
+                  onChange={(e) => void handleImportEnvFile(e)}
+                  className="hidden"
+                />
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => envFileRef.current?.click()}
+                  className="gap-1 h-8 text-[12px]"
+                >
+                  <Upload className="h-3 w-3" />
+                  Import .env
+                </Button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
 
       {selectedProject?.kind === 'backend' && (

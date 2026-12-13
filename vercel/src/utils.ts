@@ -255,3 +255,133 @@ export function findPackageJsonDirs(rootPath: string, currentRel = ""): Detected
 
     return results;
 }
+
+export interface StoredEnvVarItem {
+    key: string;
+    value: string;
+    isSecret: boolean;
+    updatedAt: string;
+}
+
+const ENV_KEY_REGEX = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
+const MAX_ENV_VARS = 50;
+const MAX_ENV_VALUE_LEN = 8192;
+const BLOCKED_ENV_KEYS = new Set([
+    "PATH",
+    "HOME",
+    "SHELL",
+    "USER",
+    "UID",
+    "GID",
+    "PWD",
+    "TMPDIR",
+    "TERM",
+    "HOSTNAME",
+    "NODE_OPTIONS",
+    "NODE_EXTRA_CA_CERTS",
+    "NODE_TLS_REJECT_UNAUTHORIZED",
+    "LD_PRELOAD",
+    "LD_LIBRARY_PATH",
+    "ENV",
+    "BASH_ENV",
+    "HTTPS_PROXY",
+    "HTTP_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+]);
+const BLOCKED_ENV_PREFIXES = [
+    "DYLD_",
+    "NPM_CONFIG_",
+    "YARN_",
+    "PNPM_",
+    "AWS_",
+    "REDIS_",
+    "SUPABASE_",
+    "GITHUB_",
+];
+
+export function isBlockedEnvKey(key: string): boolean {
+    const upper = key.toUpperCase();
+    if (BLOCKED_ENV_KEYS.has(upper)) return true;
+    return BLOCKED_ENV_PREFIXES.some((prefix) => upper.startsWith(prefix));
+}
+
+export function sanitizeEnvVars(
+    raw: unknown,
+    existingByKey: Record<string, StoredEnvVarItem> = {}
+): StoredEnvVarItem[] {
+    if (raw === undefined || raw === null) return [];
+
+    const candidates: Array<{
+        key: string;
+        value?: unknown;
+        isSecret?: unknown;
+        keepExistingSecret?: unknown;
+    }> = [];
+
+    if (Array.isArray(raw)) {
+        for (const item of raw) {
+            if (item && typeof item === "object") {
+                const record = item as Record<string, unknown>;
+                candidates.push({
+                    key: typeof record.key === "string" ? record.key : "",
+                    value: record.value,
+                    isSecret: record.isSecret,
+                    keepExistingSecret: record.keepExistingSecret,
+                });
+            }
+        }
+    } else if (typeof raw === "object") {
+        for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+            candidates.push({ key: k, value: v, isSecret: false });
+        }
+    } else {
+        throw new Error("Invalid environment variables payload.");
+    }
+
+    if (candidates.length > MAX_ENV_VARS) {
+        throw new Error(`Maximum of ${MAX_ENV_VARS} environment variables allowed per deployment.`);
+    }
+
+    const now = new Date().toISOString();
+    const deduped = new Map<string, StoredEnvVarItem>();
+
+    for (const entry of candidates) {
+        const key = entry.key.trim();
+        if (!key) continue;
+
+        if (!ENV_KEY_REGEX.test(key)) {
+            throw new Error(
+                `Invalid environment variable name "${key}". Use letters, numbers, and underscores only.`
+            );
+        }
+        if (isBlockedEnvKey(key)) {
+            throw new Error(`"${key}" is a reserved system variable and cannot be overridden.`);
+        }
+
+        const isSecret = Boolean(entry.isSecret);
+        let value = typeof entry.value === "string" ? entry.value : "";
+
+        if (entry.keepExistingSecret && existingByKey[key]) {
+            value = existingByKey[key].value;
+        }
+
+        if (value.length > MAX_ENV_VALUE_LEN) {
+            throw new Error(`Value for "${key}" exceeds ${MAX_ENV_VALUE_LEN} characters.`);
+        }
+        if (value.includes("\0")) {
+            throw new Error(`Value for "${key}" contains invalid null bytes.`);
+        }
+
+        deduped.set(key, {
+            key,
+            value,
+            isSecret,
+            updatedAt: existingByKey[key]?.value === value && existingByKey[key]?.isSecret === isSecret
+                ? existingByKey[key].updatedAt
+                : now,
+        });
+    }
+
+    return Array.from(deduped.values());
+}

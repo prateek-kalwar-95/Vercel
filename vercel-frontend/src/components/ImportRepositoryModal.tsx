@@ -6,6 +6,7 @@ import { useStore } from '../store/useStore';
 import { useToast } from '../store/useToast';
 import {
   createDeployment,
+  EnvVarDraft,
   inspectRepository,
   InspectRepoResult,
   MAX_GUEST_TTL_MINUTES,
@@ -52,6 +53,7 @@ export function ImportRepositoryModal({ open, onClose }: ImportRepositoryModalPr
   const [ttlMinutes, setTtlMinutes] = useState<number | null>(
     user ? null : MAX_GUEST_TTL_MINUTES
   );
+  const [envVars, setEnvVars] = useState<EnvVarDraft[]>([]);
   const [apiError, setApiError] = useState<string | null>(null);
 
   const inputRef = useRef<HTMLInputElement>(null);
@@ -147,6 +149,7 @@ export function ImportRepositoryModal({ open, onClose }: ImportRepositoryModalPr
         rootDir: effectiveDir,
         branch,
         ttlMinutes,
+        envVars: envVars.filter((v) => v.key.trim().length > 0),
       });
 
       const cleanUrl = data.cloneUrl.replace(/\.git$/i, '');
@@ -318,6 +321,7 @@ export function ImportRepositoryModal({ open, onClose }: ImportRepositoryModalPr
                 branch={branch}
                 ttlMinutes={ttlMinutes}
                 isSignedIn={Boolean(user)}
+                envVars={envVars}
                 onSelectDir={(dir) => {
                   setSelectedDir(dir);
                   setUseCustomDir(false);
@@ -326,6 +330,7 @@ export function ImportRepositoryModal({ open, onClose }: ImportRepositoryModalPr
                 onToggleCustomDir={() => setUseCustomDir((prev) => !prev)}
                 onChangeBranch={setBranch}
                 onChangeTtlMinutes={setTtlMinutes}
+                onChangeEnvVars={setEnvVars}
               />
             )}
 

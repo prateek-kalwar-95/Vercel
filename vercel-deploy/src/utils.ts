@@ -110,7 +110,8 @@ function runDockerBuild(
     id: string,
     baseRoot: string,
     containerWorkdir: string,
-    onLog?: LogCallback
+    onLog?: LogCallback,
+    envVars: Record<string, string> = {}
 ): Promise<void> {
     const dockerImage = process.env.DOCKER_BUILD_IMAGE?.trim() || "node:22-slim";
     const safeContainerName = `pushport-build-${id.replace(/[^a-zA-Z0-9_-]/g, "")}`;
@@ -143,7 +144,14 @@ function runDockerBuild(
         "-e",
         "npm_config_cache=/tmp/.npm",
         "-e",
-        "NODE_OPTIONS=--max-old-space-size=1280",
+        "NODE_OPTIONS=--max-old-space-size=1280"
+    );
+
+    for (const [key, value] of Object.entries(envVars)) {
+        args.push("-e", `${key}=${value}`);
+    }
+
+    args.push(
         dockerImage,
         "sh",
         "-lc",
@@ -168,11 +176,16 @@ function runDockerBuild(
     });
 }
 
-function runHostCommand(command: string, cwd: string, onLog?: LogCallback): Promise<void> {
+function runHostCommand(
+    command: string,
+    cwd: string,
+    onLog?: LogCallback,
+    envVars: Record<string, string> = {}
+): Promise<void> {
     const child = spawn(command, {
         cwd,
         shell: true,
-        env: createSanitizedBuildEnv(),
+        env: { ...createSanitizedBuildEnv(), ...envVars },
     });
 
     return streamChildProcess(child, {
@@ -184,7 +197,8 @@ function runHostCommand(command: string, cwd: string, onLog?: LogCallback): Prom
 export async function buildProject(
     id: string,
     rootDir = "",
-    onLog?: LogCallback
+    onLog?: LogCallback,
+    envVars: Record<string, string> = {}
 ): Promise<void> {
     const baseRoot = path.resolve(process.cwd(), "dist", "output", id);
     const { projectPath, containerWorkdir } = resolveSafeProjectDir(baseRoot, rootDir);
@@ -213,10 +227,18 @@ export async function buildProject(
         throw new Error(`No "build" script found in ${rootDir ? `${rootDir}/package.json` : "package.json"}.`);
     }
 
+    const envKeys = Object.keys(envVars);
+    if (envKeys.length > 0) {
+        onLog?.(
+            "stdout",
+            `Loaded ${envKeys.length} build environment variable(s): ${envKeys.join(", ")}`
+        );
+    }
+
     const sandboxMode = (process.env.BUILD_SANDBOX || "docker").trim().toLowerCase();
     if (sandboxMode === "host") {
         onLog?.("stdout", `Running "npm install && npm run build" in ${rootDir || "."}...`);
-        await runHostCommand("npm install && npm run build", projectPath, onLog);
+        await runHostCommand("npm install && npm run build", projectPath, onLog, envVars);
         return;
     }
 
@@ -224,5 +246,5 @@ export async function buildProject(
         "stdout",
         `Running isolated Docker build ("npm install && npm run build") in ${rootDir || "."}...`
     );
-    await runDockerBuild(id, baseRoot, containerWorkdir, onLog);
+    await runDockerBuild(id, baseRoot, containerWorkdir, onLog, envVars);
 }

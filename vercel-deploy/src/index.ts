@@ -51,9 +51,31 @@ async function main() {
             await downloads3Folder(outputPrefix, id);
             logger.log("system", `Source files downloaded. Starting build...`);
 
-            await buildProject(id, rootDir, (stream, chunk) => {
-                logger.log(stream, chunk);
-            });
+            const rawEnv = await publisher.get(`deployment-env:${id}`);
+            const buildEnvVars: Record<string, string> = {};
+            if (rawEnv) {
+                try {
+                    const parsedEnv = JSON.parse(rawEnv) as {
+                        items?: Array<{ key?: string; value?: string }>;
+                    };
+                    for (const item of parsedEnv.items || []) {
+                        if (typeof item.key === "string" && typeof item.value === "string") {
+                            buildEnvVars[item.key] = item.value;
+                        }
+                    }
+                } catch {
+                    // Ignore malformed env JSON
+                }
+            }
+
+            await buildProject(
+                id,
+                rootDir,
+                (stream, chunk) => {
+                    logger.log(stream, chunk);
+                },
+                buildEnvVars
+            );
             await logger.flush();
 
             await logger.setStatus("deploying");
