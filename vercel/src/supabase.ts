@@ -61,6 +61,7 @@ export async function verifyAccessToken(token?: string | null): Promise<Authenti
 export interface DbDeploymentInput {
     id: string;
     user_id: string | null;
+    user_email?: string | null;
     repo_url: string;
     repo_name: string;
     root_dir: string;
@@ -76,6 +77,15 @@ export async function insertDeploymentRecord(record: DbDeploymentInput): Promise
     if (!supabase) return;
 
     const { error } = await supabase.from("deployments").upsert(record, { onConflict: "id" });
+    if (error && error.message.includes("user_email")) {
+        // Graceful fallback if deployments.user_email migration hasn't been run in Supabase yet
+        const { user_email: _omitted, ...legacyRecord } = record;
+        const retry = await supabase.from("deployments").upsert(legacyRecord, { onConflict: "id" });
+        if (retry.error) {
+            console.error("[Supabase Insert Deployment Error]", retry.error.message);
+        }
+        return;
+    }
     if (error) {
         console.error("[Supabase Insert Deployment Error]", error.message);
     }

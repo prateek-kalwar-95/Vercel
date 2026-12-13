@@ -1,7 +1,11 @@
 import AWS from "aws-sdk";
 import fs from "fs";
 import path from "path";
+import { fileURLToPath } from "url";
 import dotenv from "dotenv";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+dotenv.config({ path: path.resolve(__dirname, "../.env") });
 dotenv.config();
 
 const s3Client = new AWS.S3({
@@ -10,44 +14,57 @@ const s3Client = new AWS.S3({
     secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY as string,
 });
 
-export async function downloads3Folder(prefix: string) {
+export async function downloads3Folder(prefix: string, id?: string) {
     console.log("downloading", prefix);
-    const allFiles = await s3Client
-        .listObjectsV2({
+    const allKeys: string[] = [];
+    let continuationToken: string | undefined;
+
+    do {
+        const listParams: AWS.S3.ListObjectsV2Request = {
             Bucket: "vercel",
             Prefix: prefix,
-        })
-        .promise();
+        };
+        if (continuationToken) {
+            listParams.ContinuationToken = continuationToken;
+        }
+        const page = await s3Client.listObjectsV2(listParams).promise();
+        for (const obj of page.Contents || []) {
+            if (obj.Key) allKeys.push(obj.Key);
+        }
+        continuationToken = page.IsTruncated ? page.NextContinuationToken : undefined;
+    } while (continuationToken);
 
-    const allPromises =
-        allFiles.Contents?.map(async ({ Key }) => {
-            return new Promise((resolve, reject) => {
-                if (!Key) {
+    const allPromises = allKeys.map((Key) => {
+        return new Promise((resolve, reject) => {
+            const relPath = Key.startsWith(prefix) ? Key.slice(prefix.length) : Key;
+            if (!relPath) {
+                resolve("");
+                return;
+            }
+            const finalOutputPath = id
+                ? path.join(process.cwd(), "dist", "output", id, relPath)
+                : path.join(process.cwd(), "dist", Key);
+            const dirName = path.dirname(finalOutputPath);
+            if (!fs.existsSync(dirName)) {
+                fs.mkdirSync(dirName, {
+                    recursive: true,
+                });
+            }
+            const outputFile = fs.createWriteStream(finalOutputPath);
+            s3Client
+                .getObject({
+                    Bucket: "vercel",
+                    Key,
+                })
+                .createReadStream()
+                .on("error", reject)
+                .pipe(outputFile)
+                .on("finish", () => {
                     resolve("");
-                    return;
-                }
-                const finalOutputPath = path.join(process.cwd(), "dist", Key);
-                const dirName = path.dirname(finalOutputPath);
-                if (!fs.existsSync(dirName)) {
-                    fs.mkdirSync(dirName, {
-                        recursive: true,
-                    });
-                }
-                const outputFile = fs.createWriteStream(finalOutputPath);
-                s3Client
-                    .getObject({
-                        Bucket: "vercel",
-                        Key,
-                    })
-                    .createReadStream()
-                    .on("error", reject)
-                    .pipe(outputFile)
-                    .on("finish", () => {
-                        resolve("");
-                    })
-                    .on("error", reject);
-            });
-        }) || [];
+                })
+                .on("error", reject);
+        });
+    });
 
     await Promise.all(allPromises);
 }
@@ -72,20 +89,23 @@ function resolveBuildOutputDir(baseDir: string, rootDir: string): string {
     );
 }
 
-export async function copyFinalDist(id: string, rootDir = "") {
+export async function copyFinalDist(id: string, rootDir = "", s3Prefix = ""): Promise<string> {
     const baseDir = rootDir
         ? path.join(process.cwd(), "dist", "output", id, rootDir)
         : path.join(process.cwd(), "dist", "output", id);
 
     const folderPath = resolveBuildOutputDir(baseDir, rootDir);
     const allFiles = getAllFiles(folderPath);
+    const distBase = s3Prefix ? `${s3Prefix}/dist/${id}` : `dist/${id}`;
 
     await Promise.all(
         allFiles.map((file) => {
-            const s3Key = `dist/${id}/${path.relative(folderPath, file).replace(/\\/g, "/")}`;
+            const s3Key = `${distBase}/${path.relative(folderPath, file).replace(/\\/g, "/")}`;
             return uploadFile(s3Key, file);
         })
     );
+
+    return distBase;
 }
 
 const IGNORED_UPLOAD_DIRS = new Set(["node_modules", ".git"]);

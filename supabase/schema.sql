@@ -53,10 +53,11 @@ create trigger on_auth_user_created
   after insert on auth.users
   for each row execute procedure public.handle_new_user();
 
--- 2. Deployments (nullable user_id supports 6-hour anonymous guest deploys)
+-- 2. Deployments (nullable user_id supports temporary anonymous guest deploys)
 create table if not exists public.deployments (
   id text primary key,
   user_id uuid references auth.users(id) on delete set null,
+  user_email text,
   repo_url text not null,
   repo_name text not null,
   root_dir text not null default '',
@@ -73,8 +74,14 @@ create table if not exists public.deployments (
   updated_at timestamptz not null default now()
 );
 
+alter table public.deployments
+  add column if not exists user_email text;
+
 create index if not exists idx_deployments_user_created
   on public.deployments (user_id, created_at desc);
+
+create index if not exists idx_deployments_user_email
+  on public.deployments (user_email, created_at desc);
 
 create index if not exists idx_deployments_expires_at
   on public.deployments (expires_at)

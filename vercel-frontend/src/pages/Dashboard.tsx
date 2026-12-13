@@ -195,6 +195,7 @@ export function Dashboard({ initialImportOpen = false }: { initialImportOpen?: b
       addDeployment({
         id: result.id,
         userId: user?.id || null,
+        userEmail: user?.email || null,
         repoUrl: deployment.repoUrl,
         repoName: deployment.repoName,
         rootDir: deployment.rootDir,
@@ -289,16 +290,23 @@ export function Dashboard({ initialImportOpen = false }: { initialImportOpen?: b
     <div className="space-y-6">
       {/* Header */}
       <div className="flex items-center justify-between gap-4">
-        <div className="flex items-baseline gap-3">
-          <h1 className="text-[28px] sm:text-[32px] font-semibold tracking-[-0.025em] text-[#FAFAFA] leading-tight">
-            Deployments
-          </h1>
-          <span
-            aria-label={`${deployments.length} total deployments`}
-            className="text-[18px] sm:text-[20px] font-normal text-[#85858D] tabular-nums"
-          >
-            {deployments.length}
-          </span>
+        <div>
+          <div className="flex items-baseline gap-3">
+            <h1 className="text-[28px] sm:text-[32px] font-semibold tracking-[-0.025em] text-[#FAFAFA] leading-tight">
+              Deployments
+            </h1>
+            <span
+              aria-label={`${deployments.length} total deployments`}
+              className="text-[18px] sm:text-[20px] font-normal text-[#85858D] tabular-nums"
+            >
+              {deployments.length}
+            </span>
+          </div>
+          {user?.email && (
+            <p className="text-[12px] text-[#85858D] font-mono mt-0.5 truncate">
+              {user.email}
+            </p>
+          )}
         </div>
 
         <div className="flex items-center gap-2.5 shrink-0">

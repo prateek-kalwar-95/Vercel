@@ -66,6 +66,7 @@ export interface CreateDeploymentResult {
   aliasId: string;
   cloneUrl: string;
   expiresAt?: string | null;
+  userEmail?: string | null;
 }
 
 export async function createDeployment(
@@ -96,6 +97,7 @@ export async function createDeployment(
     aliasId: data.aliasId || data.id,
     cloneUrl: data.cloneUrl || input.repoUrl,
     expiresAt: data.expiresAt || null,
+    userEmail: data.userEmail || null,
   };
 }
 
@@ -252,6 +254,7 @@ export async function fetchCloudDeployments(accessToken: string): Promise<{
     return {
       id: row.id,
       userId: row.user_id || null,
+      userEmail: row.user_email || null,
       repoUrl: row.repo_url,
       repoName: row.repo_name,
       rootDir: row.root_dir || '',

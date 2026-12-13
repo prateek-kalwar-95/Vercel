@@ -13,6 +13,7 @@ export type DeploymentStatus =
 export interface Deployment {
   id: string;
   userId?: string | null;
+  userEmail?: string | null;
   repoUrl: string;
   repoName: string;
   rootDir?: string;

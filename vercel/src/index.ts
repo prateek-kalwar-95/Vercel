@@ -18,6 +18,7 @@ import {
     updateDeploymentRecord,
     upsertActiveAliasRecord,
     verifyAccessToken,
+    type AuthenticatedUser,
 } from "./supabase.js";
 import {
     classifyPackageJson,
@@ -63,6 +64,13 @@ const deployBaseDomain = process.env.DEPLOY_BASE_DOMAIN || "localhost:3001";
 
 function buildDeployUrl(subdomain: string): string {
     return `${deployProtocol}://${subdomain}.${deployBaseDomain}`;
+}
+
+function buildOwnerPrefix(user?: AuthenticatedUser | null): string {
+    if (!user) return "guest";
+    const raw = (user.email || user.id).trim().toLowerCase();
+    const safe = raw.replace(/[^a-z0-9@._+-]/g, "_").replace(/\.{2,}/g, ".");
+    return `users/${safe || user.id}`;
 }
 
 function getClientIp(req: express.Request): string {
@@ -169,10 +177,13 @@ async function purgeDeployment(
 ): Promise<{ deletedObjects: number; clearedAlias: string | null }> {
     const meta = await subscriber.hGetAll(`deployment:${id}`);
     const aliasId = meta.aliasId || id;
+    const s3Prefix = meta.s3Prefix || "";
+    const outputPrefix = s3Prefix ? `${s3Prefix}/output/${id}/` : `output/${id}/`;
+    const distPrefix = s3Prefix ? `${s3Prefix}/dist/${id}/` : `dist/${id}/`;
 
     const [deletedOutput, deletedDist, currentAliasTarget] = await Promise.all([
-        deleteS3Prefix(`output/${id}/`),
-        deleteS3Prefix(`dist/${id}/`),
+        deleteS3Prefix(outputPrefix),
+        deleteS3Prefix(distPrefix),
         subscriber.get(`alias:${aliasId}`),
     ]);
 
@@ -187,6 +198,7 @@ async function purgeDeployment(
         publisher.hDel("status", id),
         publisher.del(`deployment:${id}`),
         publisher.del(`logs:${id}`),
+        publisher.del(`dist-prefix:${id}`),
         publisher.zRem("expiring-deployments", id),
     ]);
 
@@ -769,6 +781,7 @@ async function runIngestionPipeline(
     cloneUrl: string,
     rootDir: string,
     branch: string | undefined,
+    s3Prefix: string,
     githubToken?: string | null
 ): Promise<void> {
     const folderPath = path.join(process.cwd(), "dist", "output", projectId);
@@ -799,11 +812,12 @@ async function runIngestionPipeline(
         await logger.setStatus("uploading");
         await updateDeploymentRecord(projectId, { status: "uploading" });
         const files = getAllFiles(folderPath);
-        logger.log("system", `Clone complete. Uploading ${files.length} source files to S3...`);
+        const outputBase = s3Prefix ? `${s3Prefix}/output/${projectId}` : `output/${projectId}`;
+        logger.log("system", `Clone complete. Uploading ${files.length} source files to ${outputBase}...`);
 
         await Promise.all(
             files.map(async (file) => {
-                const s3Key = `output/${projectId}/${path.relative(folderPath, file).replace(/\\/g, "/")}`;
+                const s3Key = `${outputBase}/${path.relative(folderPath, file).replace(/\\/g, "/")}`;
                 await uploadFile(s3Key, file);
             })
         );
@@ -896,6 +910,9 @@ app.post("/deploy", async (req, res) => {
             .pop() || "unknown-repo";
         const displayName = rootDir ? `${cleanRepoName}/${rootDir}` : cleanRepoName;
 
+        const s3Prefix = buildOwnerPrefix(user);
+        const userEmail = user?.email || null;
+
         await publisher.hSet("status", projectId, "cloning");
         await publisher.hSet(`deployment:${projectId}`, {
             repoUrl: parsed.cloneUrl,
@@ -904,6 +921,8 @@ app.post("/deploy", async (req, res) => {
             aliasId: rawAlias,
             redeployOf,
             userId: user?.id || "",
+            userEmail: userEmail || "",
+            s3Prefix,
             expiresAt: expiresAtIso || "",
             status: "cloning",
         });
@@ -918,6 +937,7 @@ app.post("/deploy", async (req, res) => {
         await insertDeploymentRecord({
             id: projectId,
             user_id: user?.id || null,
+            user_email: userEmail,
             repo_url: parsed.cloneUrl,
             repo_name: displayName,
             root_dir: rootDir,
@@ -935,13 +955,22 @@ app.post("/deploy", async (req, res) => {
             redeployOf: redeployOf || undefined,
             expiresAt: expiresAtIso,
             isGuest,
+            userEmail,
+            s3Prefix,
             cloneUrl: parsed.cloneUrl,
             rootDir: rootDir || ".",
             branch: branch || undefined,
         });
 
         const ghConn = await getUserGitHubConnection(user?.id);
-        void runIngestionPipeline(projectId, parsed.cloneUrl, rootDir, branch, ghConn?.token);
+        void runIngestionPipeline(
+            projectId,
+            parsed.cloneUrl,
+            rootDir,
+            branch,
+            s3Prefix,
+            ghConn?.token
+        );
     } catch (error) {
         const message = error instanceof Error ? error.message : "Invalid deployment request.";
         res.status(400).json({ error: message });

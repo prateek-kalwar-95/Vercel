@@ -65,6 +65,11 @@ export function DeploymentMetadata({ deployment }: DeploymentMetadataProps) {
             </span>
           )}
         </div>
+        {deployment.userEmail && (
+          <div className="text-[11px] font-mono text-[#85858D] truncate">
+            {deployment.userEmail}
+          </div>
+        )}
       </div>
     </div>
   );

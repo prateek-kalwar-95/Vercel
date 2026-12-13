@@ -39,6 +39,8 @@ async function main() {
             const rootDir = meta.rootDir || "";
             const aliasId = meta.aliasId || id;
             const userId = meta.userId || null;
+            const s3Prefix = meta.s3Prefix || "";
+            const outputPrefix = s3Prefix ? `${s3Prefix}/output/${id}/` : `output/${id}/`;
 
             await logger.setStatus("building");
             await updateWorkerDeployment(id, { status: "building" });
@@ -46,7 +48,7 @@ async function main() {
             logger.log("system", `Downloading source files from S3...`);
             await logger.flush();
 
-            await downloads3Folder(`output/${id}/`);
+            await downloads3Folder(outputPrefix, id);
             logger.log("system", `Source files downloaded. Starting build...`);
 
             await buildProject(id, rootDir, (stream, chunk) => {
@@ -59,9 +61,10 @@ async function main() {
             logger.log("system", `Build succeeded. Uploading static artifacts to S3...`);
             await logger.flush();
 
-            await copyFinalDist(id, rootDir);
+            const distBase = await copyFinalDist(id, rootDir, s3Prefix);
 
-            // Atomically point alias:<aliasId> to this build only after all artifacts succeed
+            // Atomically point dist-prefix & alias:<aliasId> to this build only after all artifacts succeed
+            await publisher.set(`dist-prefix:${id}`, distBase);
             await publisher.set(`alias:${aliasId}`, id);
             await upsertWorkerAlias(aliasId, id, userId);
 

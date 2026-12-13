@@ -1,8 +1,12 @@
 import express from "express";
 import AWS from "aws-sdk";
 import dotenv from "dotenv";
+import path from "path";
+import { fileURLToPath } from "url";
 import { createClient } from "redis";
 
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+dotenv.config({ path: path.resolve(__dirname, "../.env") });
 dotenv.config();
 
 const s3Client = new AWS.S3({
@@ -25,22 +29,27 @@ app.get(/(.*)/, async (req, res) => {
 
     // Resolve alias pointer in Redis (e.g. alias:mpnzb -> 8prkx); falls back to subdomain
     const resolvedId = (subdomain && (await redisClient.get(`alias:${subdomain}`))) || subdomain;
+    const distPrefix =
+        (resolvedId && (await redisClient.get(`dist-prefix:${resolvedId}`))) ||
+        `dist/${resolvedId}`;
 
-    console.log(`[Request] Host: ${host}, Subdomain: ${subdomain}, Resolved ID: ${resolvedId}, Path: ${filePath}`);
+    console.log(`[Request] Host: ${host}, Subdomain: ${subdomain}, Resolved ID: ${resolvedId}, Prefix: ${distPrefix}, Path: ${filePath}`);
 
     if (filePath === "/") {
         filePath = "/index.html";
     }
 
+    const r2Key = `${distPrefix}${filePath}`;
+
     try {
         const content = await s3Client
             .getObject({
                 Bucket: "vercel",
-                Key: `dist/${resolvedId}${filePath}`,
+                Key: r2Key,
             })
             .promise();
 
-        console.log(`[S3] Successfully fetched: dist/${resolvedId}${filePath}`);
+        console.log(`[S3] Successfully fetched: ${r2Key}`);
 
         let type = "application/octet-stream";
         if (filePath.endsWith(".html")) type = "text/html";
@@ -55,7 +64,7 @@ app.get(/(.*)/, async (req, res) => {
         res.setHeader("Content-Type", type);
         res.send(content.Body);
     } catch (error) {
-        console.error(`[Error] Failed to fetch dist/${resolvedId}${filePath}:`, (error as Error).message);
+        console.error(`[Error] Failed to fetch ${r2Key}:`, (error as Error).message);
         res.status(404).send("File not found or Deployment not ready.");
     }
 });

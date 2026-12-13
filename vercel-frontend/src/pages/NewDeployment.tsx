@@ -246,6 +246,7 @@ export function NewDeployment() {
       addDeployment({
         id: data.id,
         userId: user?.id || null,
+        userEmail: data.userEmail || user?.email || null,
         repoUrl: cleanUrl,
         repoName: displayName,
         rootDir: effectiveDir === '.' ? '' : effectiveDir,
