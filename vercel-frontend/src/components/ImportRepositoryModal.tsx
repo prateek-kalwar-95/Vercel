@@ -4,7 +4,12 @@ import { AlertCircle, ArrowRight, Link as LinkIcon, Search, X } from 'lucide-rea
 import { useAuth } from '../context/AuthContext';
 import { useStore } from '../store/useStore';
 import { useToast } from '../store/useToast';
-import { createDeployment, inspectRepository, InspectRepoResult } from '../lib/deploymentApi';
+import {
+  createDeployment,
+  inspectRepository,
+  InspectRepoResult,
+  MAX_GUEST_TTL_MINUTES,
+} from '../lib/deploymentApi';
 import { Button } from './ui/Button';
 import { Input } from './ui/Input';
 import { RepositorySelector } from './RepositorySelector';
@@ -43,14 +48,21 @@ export function ImportRepositoryModal({ open, onClose }: ImportRepositoryModalPr
   const [customDir, setCustomDir] = useState('');
   const [useCustomDir, setUseCustomDir] = useState(false);
   const [branch, setBranch] = useState('');
+  const { user } = useAuth();
+  const [ttlMinutes, setTtlMinutes] = useState<number | null>(
+    user ? null : MAX_GUEST_TTL_MINUTES
+  );
   const [apiError, setApiError] = useState<string | null>(null);
 
   const inputRef = useRef<HTMLInputElement>(null);
   const navigate = useNavigate();
   const location = useLocation();
-  const { user } = useAuth();
   const addDeployment = useStore((state) => state.addDeployment);
   const showToast = useToast((state) => state.showToast);
+
+  useEffect(() => {
+    setTtlMinutes(user ? null : MAX_GUEST_TTL_MINUTES);
+  }, [user]);
 
   const validationError = touched ? validateRepoUrl(repoUrl) : null;
   const isUrlValid = Boolean(repoUrl.trim()) && validateRepoUrl(repoUrl) === null;
@@ -134,6 +146,7 @@ export function ImportRepositoryModal({ open, onClose }: ImportRepositoryModalPr
         repoUrl: targetUrl,
         rootDir: effectiveDir,
         branch,
+        ttlMinutes,
       });
 
       const cleanUrl = data.cloneUrl.replace(/\.git$/i, '');
@@ -302,6 +315,8 @@ export function ImportRepositoryModal({ open, onClose }: ImportRepositoryModalPr
                 customDir={customDir}
                 useCustomDir={useCustomDir}
                 branch={branch}
+                ttlMinutes={ttlMinutes}
+                isSignedIn={Boolean(user)}
                 onSelectDir={(dir) => {
                   setSelectedDir(dir);
                   setUseCustomDir(false);
@@ -309,6 +324,7 @@ export function ImportRepositoryModal({ open, onClose }: ImportRepositoryModalPr
                 onChangeCustomDir={setCustomDir}
                 onToggleCustomDir={() => setUseCustomDir((prev) => !prev)}
                 onChangeBranch={setBranch}
+                onChangeTtlMinutes={setTtlMinutes}
               />
             )}
 

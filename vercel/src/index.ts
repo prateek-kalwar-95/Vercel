@@ -33,7 +33,9 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: path.resolve(__dirname, "../.env") });
 dotenv.config();
 
-const GUEST_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours max for anonymous guest deployments
+const MAX_GUEST_TTL_MINUTES = 3 * 60; // 3 hours max without sign-in
+const MAX_USER_TTL_MINUTES = 48 * 60; // 2 days max for signed-in accounts
+const MIN_TTL_MINUTES = 5;
 const CLEANUP_INTERVAL_MS = 60 * 1000;
 
 const redisUrl = process.env.REDIS_URL || "redis://127.0.0.1:6379";
@@ -217,7 +219,7 @@ async function cleanupExpiredDeployments(): Promise<void> {
         const now = Date.now();
         const expiredIds = await subscriber.zRangeByScore("expiring-deployments", 0, now);
         for (const id of expiredIds) {
-            console.log(`[TTL Cleanup] Expiring guest deployment ${id}`);
+            console.log(`[TTL Cleanup] Expiring deployment ${id}`);
             await purgeDeployment(id, { markExpiredInDb: true });
         }
     } catch (error) {
@@ -866,7 +868,26 @@ app.post("/deploy", async (req, res) => {
         const redeployOf =
             typeof req.body?.redeployOf === "string" ? req.body.redeployOf.trim() : "";
 
-        const expiresAtMs = isGuest ? Date.now() + GUEST_TTL_MS : null;
+        const rawTtl =
+            req.body?.ttlMinutes === null || req.body?.ttlMinutes === undefined || req.body?.ttlMinutes === ""
+                ? null
+                : Number(req.body.ttlMinutes);
+
+        let expiresAtMs: number | null = null;
+        if (isGuest) {
+            const guestMinutes =
+                rawTtl !== null && Number.isFinite(rawTtl) && rawTtl > 0
+                    ? Math.min(MAX_GUEST_TTL_MINUTES, Math.max(MIN_TTL_MINUTES, Math.round(rawTtl)))
+                    : MAX_GUEST_TTL_MINUTES;
+            expiresAtMs = Date.now() + guestMinutes * 60 * 1000;
+        } else if (rawTtl !== null && Number.isFinite(rawTtl) && rawTtl > 0) {
+            const userMinutes = Math.min(
+                MAX_USER_TTL_MINUTES,
+                Math.max(MIN_TTL_MINUTES, Math.round(rawTtl))
+            );
+            expiresAtMs = Date.now() + userMinutes * 60 * 1000;
+        }
+
         const expiresAtIso = expiresAtMs ? new Date(expiresAtMs).toISOString() : null;
 
         const cleanRepoName = parsed.cloneUrl

@@ -95,6 +95,7 @@ export function NewDeployment() {
   const [customDir, setCustomDir] = useState('');
   const [useCustomDir, setUseCustomDir] = useState(false);
   const [branch, setBranch] = useState('');
+  const [ttlMinutes, setTtlMinutes] = useState<number | null>(null);
   const [apiError, setApiError] = useState<string | null>(null);
 
   const accountMenuRef = useRef<HTMLDivElement>(null);
@@ -234,6 +235,7 @@ export function NewDeployment() {
         repoUrl: targetUrl,
         rootDir: effectiveDir,
         branch,
+        ttlMinutes,
       });
 
       const cleanUrl = data.cloneUrl.replace(/\.git$/i, '');
@@ -379,6 +381,8 @@ export function NewDeployment() {
               customDir={customDir}
               useCustomDir={useCustomDir}
               branch={branch}
+              ttlMinutes={ttlMinutes}
+              isSignedIn={Boolean(user)}
               onSelectDir={(dir) => {
                 setSelectedDir(dir);
                 setUseCustomDir(false);
@@ -386,6 +390,7 @@ export function NewDeployment() {
               onChangeCustomDir={setCustomDir}
               onToggleCustomDir={() => setUseCustomDir((prev) => !prev)}
               onChangeBranch={setBranch}
+              onChangeTtlMinutes={setTtlMinutes}
             />
 
             {apiError && (

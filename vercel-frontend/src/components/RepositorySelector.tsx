@@ -2,11 +2,14 @@ import React from 'react';
 import {
   AlertCircle,
   CheckCircle2,
+  ChevronDown,
+  Clock,
   Folder,
   FolderGit2,
   Globe,
   Server,
 } from 'lucide-react';
+import { GUEST_TTL_OPTIONS, USER_TTL_OPTIONS } from '../lib/deploymentApi';
 import { Input } from './ui/Input';
 
 export interface DetectedProject {
@@ -25,10 +28,13 @@ interface RepositorySelectorProps {
   customDir: string;
   useCustomDir: boolean;
   branch: string;
+  ttlMinutes: number | null;
+  isSignedIn: boolean;
   onSelectDir: (dir: string) => void;
   onChangeCustomDir: (dir: string) => void;
   onToggleCustomDir: () => void;
   onChangeBranch: (branch: string) => void;
+  onChangeTtlMinutes: (minutes: number | null) => void;
 }
 
 export function RepositorySelector({
@@ -38,13 +44,17 @@ export function RepositorySelector({
   customDir,
   useCustomDir,
   branch,
+  ttlMinutes,
+  isSignedIn,
   onSelectDir,
   onChangeCustomDir,
   onToggleCustomDir,
   onChangeBranch,
+  onChangeTtlMinutes,
 }: RepositorySelectorProps) {
   const activeDir = useCustomDir ? customDir.trim() || '.' : selectedDir;
   const selectedProject = projects.find((p) => p.dir === activeDir);
+  const ttlOptions = isSignedIn ? USER_TTL_OPTIONS : GUEST_TTL_OPTIONS;
 
   return (
     <div className="space-y-4 pt-4 border-t border-[#292929]">
@@ -179,6 +189,49 @@ export function RepositorySelector({
             className="font-mono text-[13px]"
           />
         )}
+      </div>
+
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-3 border-t border-[#292929]">
+        <div className="space-y-0.5">
+          <label
+            htmlFor="deploy-ttl-select"
+            className="flex items-center gap-1.5 text-[13px] font-medium text-[#FAFAFA]"
+          >
+            <Clock className="h-3.5 w-3.5 text-[#A1A1AA]" />
+            <span>Keep deployment live</span>
+          </label>
+          <p className="text-[11px] text-[#85858D]">
+            {isSignedIn
+              ? 'Permanent by default, or auto-delete after up to 2 days.'
+              : 'Auto-deletes after selected time (max 3 hours without sign-in).'}
+          </p>
+        </div>
+
+        <div className="relative sm:w-56 shrink-0">
+          <select
+            id="deploy-ttl-select"
+            aria-label="Keep deployment live duration"
+            value={ttlMinutes === null ? 'permanent' : String(ttlMinutes)}
+            onChange={(e) => {
+              const val = e.target.value;
+              onChangeTtlMinutes(val === 'permanent' ? null : Number(val));
+            }}
+            className="h-9 w-full appearance-none rounded-[8px] border border-[#292929] bg-[#0A0A0A] pl-3 pr-8 text-[13px] font-medium text-[#FAFAFA] transition-colors hover:border-[#404040] focus-visible:outline-none focus-visible:border-[#3B82F6] focus-visible:ring-2 focus-visible:ring-[#3B82F6]/25 cursor-pointer"
+          >
+            {ttlOptions.map((option) => {
+              const optionValue = option.minutes === null ? 'permanent' : String(option.minutes);
+              return (
+                <option key={optionValue} value={optionValue} className="bg-[#111111] text-[#FAFAFA]">
+                  {option.label}
+                </option>
+              );
+            })}
+          </select>
+          <ChevronDown
+            className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[#85858D]"
+            aria-hidden="true"
+          />
+        </div>
       </div>
 
       {selectedProject?.kind === 'backend' && (

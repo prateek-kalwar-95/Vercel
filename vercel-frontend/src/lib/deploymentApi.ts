@@ -28,10 +28,37 @@ export async function inspectRepository(repoUrl: string): Promise<InspectRepoRes
   return data as InspectRepoResult;
 }
 
+export interface TtlOption {
+  minutes: number | null;
+  label: string;
+}
+
+export const MAX_GUEST_TTL_MINUTES = 3 * 60; // 3 hours
+export const MAX_USER_TTL_MINUTES = 48 * 60; // 2 days
+
+export const GUEST_TTL_OPTIONS: TtlOption[] = [
+  { minutes: 30, label: '30 minutes' },
+  { minutes: 60, label: '1 hour' },
+  { minutes: 120, label: '2 hours' },
+  { minutes: 180, label: '3 hours (Max)' },
+];
+
+export const USER_TTL_OPTIONS: TtlOption[] = [
+  { minutes: null, label: 'No time limit (Permanent)' },
+  { minutes: 30, label: '30 minutes' },
+  { minutes: 60, label: '1 hour' },
+  { minutes: 180, label: '3 hours' },
+  { minutes: 360, label: '6 hours' },
+  { minutes: 720, label: '12 hours' },
+  { minutes: 1440, label: '1 day' },
+  { minutes: 2880, label: '2 days (Max)' },
+];
+
 export interface CreateDeploymentInput {
   repoUrl: string;
   rootDir: string;
   branch?: string;
+  ttlMinutes?: number | null;
 }
 
 export interface CreateDeploymentResult {
@@ -55,6 +82,7 @@ export async function createDeployment(
       repoUrl: input.repoUrl,
       rootDir: input.rootDir === '.' ? '' : input.rootDir,
       branch: input.branch?.trim() || undefined,
+      ttlMinutes: input.ttlMinutes ?? null,
     }),
   });
 
@@ -257,6 +285,11 @@ export function formatRemainingTtl(expiresAt?: string | null): string | null {
   const totalMinutes = Math.floor(diffMs / 60000);
   const hours = Math.floor(totalMinutes / 60);
   const minutes = totalMinutes % 60;
+  if (hours >= 24) {
+    const days = Math.floor(hours / 24);
+    const remHours = hours % 24;
+    return remHours > 0 ? `${days}d ${remHours}h left` : `${days}d left`;
+  }
   if (hours > 0) {
     return `${hours}h ${minutes}m left`;
   }
