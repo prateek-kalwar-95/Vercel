@@ -193,3 +193,83 @@ export function formatRemainingTtl(expiresAt?: string | null): string | null {
   }
   return `${Math.max(1, minutes)}m left`;
 }
+
+export interface GitHubConnectionStatus {
+  connected: boolean;
+  username?: string;
+  avatarUrl?: string | null;
+}
+
+export interface GitHubRepoItem {
+  id: number;
+  name: string;
+  fullName: string;
+  url: string;
+  private: boolean;
+  defaultBranch: string;
+  updatedAt: string;
+  language: string | null;
+  description: string | null;
+}
+
+export async function connectGitHubToken(
+  providerToken: string,
+  accessToken: string
+): Promise<GitHubConnectionStatus> {
+  const res = await fetch(`${API_BASE}/github/connect`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify({ providerToken }),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to save GitHub connection');
+  }
+  return data as GitHubConnectionStatus;
+}
+
+export async function fetchGitHubStatus(
+  accessToken: string
+): Promise<GitHubConnectionStatus> {
+  const res = await fetch(`${API_BASE}/github/status`, {
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+    },
+  });
+  if (!res.ok) return { connected: false };
+  return (await res.json()) as GitHubConnectionStatus;
+}
+
+export async function disconnectGitHubAccount(): Promise<void> {
+  const authHeaders = await getAuthHeaders();
+  const res = await fetch(`${API_BASE}/github/disconnect`, {
+    method: 'DELETE',
+    headers: authHeaders,
+  });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(data.error || 'Failed to disconnect GitHub');
+  }
+}
+
+export async function fetchGitHubRepos(): Promise<{
+  username: string;
+  repos: GitHubRepoItem[];
+}> {
+  const authHeaders = await getAuthHeaders();
+  const res = await fetch(`${API_BASE}/github/repos`, {
+    headers: authHeaders,
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    const err = new Error(data.error || 'Failed to load GitHub repositories') as Error & {
+      code?: string;
+    };
+    err.code = data.code;
+    throw err;
+  }
+  return data as { username: string; repos: GitHubRepoItem[] };
+}

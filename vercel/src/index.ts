@@ -228,20 +228,61 @@ interface GitHubTreeItem {
     type: string;
 }
 
+interface StoredGitHubConnection {
+    token: string;
+    username: string;
+    avatarUrl?: string;
+    connectedAt: string;
+}
+
+const GITHUB_TOKEN_TTL_SECONDS = 30 * 24 * 60 * 60;
+
+async function getUserGitHubConnection(userId?: string | null): Promise<StoredGitHubConnection | null> {
+    if (!userId) return null;
+    const raw = await subscriber.get(`github-token:${userId}`);
+    if (!raw) return null;
+    try {
+        return JSON.parse(raw) as StoredGitHubConnection;
+    } catch {
+        return null;
+    }
+}
+
+function buildAuthenticatedCloneUrl(cloneUrl: string, githubToken?: string | null): string {
+    if (!githubToken) return cloneUrl;
+    try {
+        const url = new URL(cloneUrl);
+        if (url.hostname.toLowerCase() === "github.com") {
+            return `https://x-access-token:${githubToken}@github.com${url.pathname}`;
+        }
+    } catch {
+        // Fallback to unauthenticated URL
+    }
+    return cloneUrl;
+}
+
+function sanitizeGitMessage(message: string): string {
+    return message.replace(/x-access-token:[^@]+@/gi, "x-access-token:***@");
+}
+
 async function inspectViaGitHubApi(
     owner: string,
     repo: string,
-    branch?: string
+    branch?: string,
+    githubToken?: string | null
 ): Promise<{ projects: DetectedProject[]; resolvedBranch: string } | null> {
     const ref = branch || "HEAD";
     const treeUrl = `https://api.github.com/repos/${owner}/${repo}/git/trees/${encodeURIComponent(ref)}?recursive=1`;
 
-    const treeRes = await fetch(treeUrl, {
-        headers: {
-            Accept: "application/vnd.github+json",
-            "User-Agent": "vercel-clone-inspector",
-        },
-    });
+    const apiHeaders: Record<string, string> = {
+        Accept: "application/vnd.github+json",
+        "User-Agent": "pushport-inspector",
+    };
+    if (githubToken) {
+        apiHeaders.Authorization = `Bearer ${githubToken}`;
+    }
+
+    const treeRes = await fetch(treeUrl, { headers: apiHeaders });
 
     if (!treeRes.ok) {
         return null;
@@ -263,10 +304,7 @@ async function inspectViaGitHubApi(
     let resolvedBranch = branch || "";
     if (!resolvedBranch) {
         const repoRes = await fetch(`https://api.github.com/repos/${owner}/${repo}`, {
-            headers: {
-                Accept: "application/vnd.github+json",
-                "User-Agent": "vercel-clone-inspector",
-            },
+            headers: apiHeaders,
         });
         if (repoRes.ok) {
             const repoMeta = (await repoRes.json()) as { default_branch?: string };
@@ -276,12 +314,17 @@ async function inspectViaGitHubApi(
         }
     }
 
+    const rawHeaders: Record<string, string> = {};
+    if (githubToken) {
+        rawHeaders.Authorization = `Bearer ${githubToken}`;
+    }
+
     const projects = await Promise.all(
         pkgPaths.map(async (pkgPath) => {
             const dir = pkgPath === "package.json" ? "" : pkgPath.slice(0, -"/package.json".length);
             const rawUrl = `https://raw.githubusercontent.com/${owner}/${repo}/${encodeURIComponent(resolvedBranch)}/${pkgPath}`;
             try {
-                const rawRes = await fetch(rawUrl);
+                const rawRes = await fetch(rawUrl, { headers: rawHeaders });
                 if (!rawRes.ok) return null;
                 const pkg = (await rawRes.json()) as Record<string, unknown>;
                 return classifyPackageJson(dir, pkg);
@@ -323,6 +366,158 @@ app.get("/deployments", async (req, res) => {
     res.json(result);
 });
 
+app.post("/github/connect", async (req, res) => {
+    const user = await verifyAccessToken(extractToken(req));
+    if (!user) {
+        res.status(401).json({ error: "Sign in required to connect GitHub." });
+        return;
+    }
+
+    const providerToken = req.body?.providerToken;
+    if (typeof providerToken !== "string" || !providerToken.trim()) {
+        res.status(400).json({ error: "Missing GitHub provider token." });
+        return;
+    }
+
+    try {
+        const ghRes = await fetch("https://api.github.com/user", {
+            headers: {
+                Accept: "application/vnd.github+json",
+                Authorization: `Bearer ${providerToken.trim()}`,
+                "User-Agent": "pushport-github-auth",
+            },
+        });
+
+        if (!ghRes.ok) {
+            res.status(401).json({ error: "Invalid or expired GitHub token." });
+            return;
+        }
+
+        const ghUser = (await ghRes.json()) as { login?: string; avatar_url?: string };
+        const connection: StoredGitHubConnection = {
+            token: providerToken.trim(),
+            username: ghUser.login || user.name || "github-user",
+            connectedAt: new Date().toISOString(),
+        };
+        if (ghUser.avatar_url) {
+            connection.avatarUrl = ghUser.avatar_url;
+        }
+
+        await publisher.set(`github-token:${user.id}`, JSON.stringify(connection), {
+            EX: GITHUB_TOKEN_TTL_SECONDS,
+        });
+
+        res.json({
+            connected: true,
+            username: connection.username,
+            avatarUrl: connection.avatarUrl || null,
+        });
+    } catch {
+        res.status(500).json({ error: "Failed to verify GitHub connection." });
+    }
+});
+
+app.get("/github/status", async (req, res) => {
+    const user = await verifyAccessToken(extractToken(req));
+    if (!user) {
+        res.json({ connected: false });
+        return;
+    }
+
+    const conn = await getUserGitHubConnection(user.id);
+    if (!conn) {
+        res.json({ connected: false });
+        return;
+    }
+
+    res.json({
+        connected: true,
+        username: conn.username,
+        avatarUrl: conn.avatarUrl || null,
+    });
+});
+
+app.delete("/github/disconnect", async (req, res) => {
+    const user = await verifyAccessToken(extractToken(req));
+    if (!user) {
+        res.status(401).json({ error: "Sign in required." });
+        return;
+    }
+
+    await publisher.del(`github-token:${user.id}`);
+    res.json({ connected: false });
+});
+
+app.get("/github/repos", async (req, res) => {
+    const user = await verifyAccessToken(extractToken(req));
+    if (!user) {
+        res.status(401).json({ error: "Sign in required to list your repositories." });
+        return;
+    }
+
+    const conn = await getUserGitHubConnection(user.id);
+    if (!conn) {
+        res.status(404).json({ error: "GitHub is not connected.", code: "GITHUB_NOT_CONNECTED" });
+        return;
+    }
+
+    try {
+        const ghRes = await fetch(
+            "https://api.github.com/user/repos?sort=updated&per_page=100&affiliation=owner,collaborator,organization_member",
+            {
+                headers: {
+                    Accept: "application/vnd.github+json",
+                    Authorization: `Bearer ${conn.token}`,
+                    "User-Agent": "pushport-repo-list",
+                },
+            }
+        );
+
+        if (ghRes.status === 401) {
+            await publisher.del(`github-token:${user.id}`);
+            res.status(401).json({
+                error: "GitHub session expired. Please reconnect GitHub.",
+                code: "GITHUB_REAUTH",
+            });
+            return;
+        }
+
+        if (!ghRes.ok) {
+            res.status(502).json({ error: "Failed to fetch repositories from GitHub." });
+            return;
+        }
+
+        const repos = (await ghRes.json()) as Array<{
+            id: number;
+            name: string;
+            full_name: string;
+            html_url: string;
+            private: boolean;
+            default_branch: string;
+            updated_at: string;
+            language: string | null;
+            description: string | null;
+        }>;
+
+        res.json({
+            username: conn.username,
+            repos: repos.map((r) => ({
+                id: r.id,
+                name: r.name,
+                fullName: r.full_name,
+                url: r.html_url,
+                private: r.private,
+                defaultBranch: r.default_branch,
+                updatedAt: r.updated_at,
+                language: r.language,
+                description: r.description,
+            })),
+        });
+    } catch {
+        res.status(500).json({ error: "Failed to fetch GitHub repositories." });
+    }
+});
+
 app.post("/inspect", async (req, res) => {
     try {
         const allowed = await checkRateLimit(`ratelimit:inspect:${getClientIp(req)}`, 30, 60);
@@ -337,13 +532,21 @@ app.post("/inspect", async (req, res) => {
             return;
         }
 
+        const user = await verifyAccessToken(extractToken(req));
+        const ghConn = await getUserGitHubConnection(user?.id);
+
         const parsed = parseRepoUrl(rawRepoUrl);
         let projects: DetectedProject[] = [];
         let resolvedBranch = parsed.branch || "";
 
         if (parsed.isGitHub && parsed.owner && parsed.repo) {
             try {
-                const ghResult = await inspectViaGitHubApi(parsed.owner, parsed.repo, parsed.branch);
+                const ghResult = await inspectViaGitHubApi(
+                    parsed.owner,
+                    parsed.repo,
+                    parsed.branch,
+                    ghConn?.token
+                );
                 if (ghResult) {
                     projects = ghResult.projects;
                     resolvedBranch = ghResult.resolvedBranch;
@@ -361,7 +564,8 @@ app.post("/inspect", async (req, res) => {
                 if (parsed.branch) {
                     cloneArgs.push("--branch", parsed.branch);
                 }
-                await simpleGit().clone(parsed.cloneUrl, tempPath, cloneArgs);
+                const authCloneUrl = buildAuthenticatedCloneUrl(parsed.cloneUrl, ghConn?.token);
+                await simpleGit().clone(authCloneUrl, tempPath, cloneArgs);
                 projects = findPackageJsonDirs(tempPath);
             } finally {
                 fs.rmSync(tempPath, { recursive: true, force: true });
@@ -377,8 +581,8 @@ app.post("/inspect", async (req, res) => {
             projects: sortedProjects,
         });
     } catch (error) {
-        const message = error instanceof Error ? error.message : "Failed to inspect repository.";
-        res.status(400).json({ error: message });
+        const rawMessage = error instanceof Error ? error.message : "Failed to inspect repository.";
+        res.status(400).json({ error: sanitizeGitMessage(rawMessage) });
     }
 });
 
@@ -386,7 +590,8 @@ async function runIngestionPipeline(
     projectId: string,
     cloneUrl: string,
     rootDir: string,
-    branch: string | undefined
+    branch: string | undefined,
+    githubToken?: string | null
 ): Promise<void> {
     const folderPath = path.join(process.cwd(), "dist", "output", projectId);
     const logger = new DeploymentLogger(publisher, projectId);
@@ -401,7 +606,8 @@ async function runIngestionPipeline(
         if (branch) {
             cloneArgs.push("--branch", branch);
         }
-        await simpleGit().clone(cloneUrl, folderPath, cloneArgs);
+        const authCloneUrl = buildAuthenticatedCloneUrl(cloneUrl, githubToken);
+        await simpleGit().clone(authCloneUrl, folderPath, cloneArgs);
 
         const targetPath = rootDir ? path.join(folderPath, rootDir) : folderPath;
         if (!fs.existsSync(targetPath) || !fs.statSync(targetPath).isDirectory()) {
@@ -432,7 +638,8 @@ async function runIngestionPipeline(
         await updateDeploymentRecord(projectId, { status: "queued" });
         await publisher.lPush("build-queue", projectId);
     } catch (error) {
-        const message = error instanceof Error ? error.message : "Deployment failed during ingestion.";
+        const rawMessage = error instanceof Error ? error.message : "Deployment failed during ingestion.";
+        const message = sanitizeGitMessage(rawMessage);
         console.error(`[Deploy Error] ${projectId}:`, message);
         logger.log("stderr", `Ingestion failed: ${message}`);
         await logger.setStatus("failed", { error: message });
@@ -536,7 +743,8 @@ app.post("/deploy", async (req, res) => {
             branch: branch || undefined,
         });
 
-        void runIngestionPipeline(projectId, parsed.cloneUrl, rootDir, branch);
+        const ghConn = await getUserGitHubConnection(user?.id);
+        void runIngestionPipeline(projectId, parsed.cloneUrl, rootDir, branch, ghConn?.token);
     } catch (error) {
         const message = error instanceof Error ? error.message : "Invalid deployment request.";
         res.status(400).json({ error: message });

@@ -1,15 +1,25 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { AlertCircle, ArrowRight, Link as LinkIcon, Search, X } from 'lucide-react';
+import {
+  AlertCircle,
+  ArrowLeft,
+  ArrowRight,
+  Globe,
+  Link as LinkIcon,
+  Loader2,
+  Lock,
+  Search,
+  X,
+} from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useStore } from '../store/useStore';
 import { useToast } from '../store/useToast';
+import { API_BASE } from '../lib/config';
+import { fetchGitHubRepos, GitHubRepoItem } from '../lib/deploymentApi';
+import { getAuthHeaders } from '../lib/supabase';
 import { Button } from './ui/Button';
 import { Input } from './ui/Input';
 import { DetectedProject, RepositorySelector } from './RepositorySelector';
-
-import { API_BASE } from '../lib/config';
-import { getAuthHeaders } from '../lib/supabase';
 
 interface InspectResponse {
   cloneUrl: string;
@@ -22,6 +32,9 @@ interface ImportRepositoryModalProps {
   open: boolean;
   onClose: () => void;
 }
+
+type ModalMode = 'github' | 'url';
+type RepoVisibilityFilter = 'all' | 'public' | 'private';
 
 function validateRepoUrl(value: string): string | null {
   const trimmed = value.trim();
@@ -43,6 +56,16 @@ function validateRepoUrl(value: string): string | null {
 }
 
 export function ImportRepositoryModal({ open, onClose }: ImportRepositoryModalProps) {
+  const { user, githubConnected, githubUsername, connectGitHub, refreshGitHubStatus } =
+    useAuth();
+
+  const [mode, setMode] = useState<ModalMode>('url');
+  const [repos, setRepos] = useState<GitHubRepoItem[]>([]);
+  const [reposLoading, setReposLoading] = useState(false);
+  const [reposError, setReposError] = useState<string | null>(null);
+  const [repoSearch, setRepoSearch] = useState('');
+  const [visibilityFilter, setVisibilityFilter] = useState<RepoVisibilityFilter>('all');
+
   const [repoUrl, setRepoUrl] = useState('');
   const [touched, setTouched] = useState(false);
   const [isInspecting, setIsInspecting] = useState(false);
@@ -57,49 +80,96 @@ export function ImportRepositoryModal({ open, onClose }: ImportRepositoryModalPr
   const inputRef = useRef<HTMLInputElement>(null);
   const navigate = useNavigate();
   const location = useLocation();
-  const { user } = useAuth();
   const addDeployment = useStore((state) => state.addDeployment);
   const showToast = useToast((state) => state.showToast);
 
   const validationError = touched ? validateRepoUrl(repoUrl) : null;
   const isUrlValid = Boolean(repoUrl.trim()) && validateRepoUrl(repoUrl) === null;
 
-  // Reset state and focus input when modal opens
+  const loadGitHubRepos = useCallback(async () => {
+    setReposLoading(true);
+    setReposError(null);
+    try {
+      const data = await fetchGitHubRepos();
+      setRepos(data.repos || []);
+    } catch (err: any) {
+      if (err.code === 'GITHUB_REAUTH' || err.code === 'GITHUB_NOT_CONNECTED') {
+        void refreshGitHubStatus();
+      }
+      setReposError(err.message || 'Failed to load GitHub repositories.');
+    } finally {
+      setReposLoading(false);
+    }
+  }, [refreshGitHubStatus]);
+
+  // Set default tab when modal opens and load GitHub repos if connected
   useEffect(() => {
     if (!open) return;
 
-    const timer = setTimeout(() => {
-      inputRef.current?.focus();
-    }, 20);
+    setApiError(null);
+    setInspectResult(null);
+    if (githubConnected) {
+      setMode('github');
+      void loadGitHubRepos();
+    } else {
+      setMode('url');
+      const timer = setTimeout(() => {
+        inputRef.current?.focus();
+      }, 20);
+      return () => clearTimeout(timer);
+    }
+  }, [open, githubConnected, loadGitHubRepos]);
 
+  // Escape to close
+  useEffect(() => {
+    if (!open) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !isInspecting && !isDeploying) {
         onClose();
       }
     };
-
     window.addEventListener('keydown', handleKeyDown);
-    return () => {
-      clearTimeout(timer);
-      window.removeEventListener('keydown', handleKeyDown);
-    };
+    return () => window.removeEventListener('keydown', handleKeyDown);
   }, [open, isInspecting, isDeploying, onClose]);
+
+  const filteredRepos = useMemo(() => {
+    const q = repoSearch.trim().toLowerCase();
+    return repos.filter((r) => {
+      if (visibilityFilter === 'public' && r.private) return false;
+      if (visibilityFilter === 'private' && !r.private) return false;
+      if (!q) return true;
+      return (
+        r.fullName.toLowerCase().includes(q) ||
+        r.name.toLowerCase().includes(q) ||
+        (r.language && r.language.toLowerCase().includes(q))
+      );
+    });
+  }, [repos, repoSearch, visibilityFilter]);
 
   if (!open) return null;
 
-  const handleInspect = async () => {
-    setTouched(true);
-    const err = validateRepoUrl(repoUrl);
-    if (!repoUrl.trim() || err || isInspecting) return;
+  const handleInspect = async (overrideUrl?: string) => {
+    const target = (overrideUrl ?? repoUrl).trim();
+    if (!overrideUrl) {
+      setTouched(true);
+      const err = validateRepoUrl(target);
+      if (!target || err) return;
+    }
+    if (isInspecting) return;
 
+    setRepoUrl(target);
     setIsInspecting(true);
     setApiError(null);
 
     try {
+      const authHeaders = await getAuthHeaders();
       const res = await fetch(`${API_BASE}/inspect`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ repoUrl: repoUrl.trim() }),
+        headers: {
+          'Content-Type': 'application/json',
+          ...authHeaders,
+        },
+        body: JSON.stringify({ repoUrl: target }),
       });
 
       const data = await res.json();
@@ -209,7 +279,9 @@ export function ImportRepositoryModal({ open, onClose }: ImportRepositoryModalPr
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!inspectResult) {
-      await handleInspect();
+      if (mode === 'url') {
+        await handleInspect();
+      }
     } else {
       await handleDeploy();
     }
@@ -226,7 +298,7 @@ export function ImportRepositoryModal({ open, onClose }: ImportRepositoryModalPr
       onClick={() => !isInspecting && !isDeploying && onClose()}
     >
       <div
-        className="w-full max-w-[580px] rounded-[10px] border border-[#292929] bg-[#111111] shadow-2xl overflow-hidden max-h-[90vh] flex flex-col"
+        className="w-full max-w-[600px] rounded-[10px] border border-[#292929] bg-[#111111] shadow-2xl overflow-hidden max-h-[90vh] flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
         <form onSubmit={handleSubmit} className="flex flex-col min-h-0">
@@ -257,7 +329,9 @@ export function ImportRepositoryModal({ open, onClose }: ImportRepositoryModalPr
                   </h2>
                 </div>
                 <p className="text-[13px] text-[#A1A1AA]">
-                  Paste a GitHub repository or folder URL to choose what to deploy.
+                  {githubConnected
+                    ? `Connected as @${githubUsername || 'github'}. Select a public or private repo, or paste any URL.`
+                    : 'Paste a GitHub repository or folder URL to choose what to deploy.'}
                 </p>
               </div>
 
@@ -273,60 +347,230 @@ export function ImportRepositoryModal({ open, onClose }: ImportRepositoryModalPr
               </button>
             </div>
 
-            {/* Repository URL Input */}
-            <div className="space-y-2">
-              <label
-                htmlFor="modal-repo-url"
-                className="block text-[13px] font-medium text-[#FAFAFA]"
-              >
-                Repository URL
-              </label>
-              <div className="flex gap-2">
-                <div className="relative flex-1">
-                  <LinkIcon
-                    className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-[#85858D]"
-                    aria-hidden="true"
-                  />
-                  <Input
-                    ref={inputRef}
-                    id="modal-repo-url"
-                    type="url"
-                    placeholder="https://github.com/username/repository"
-                    value={repoUrl}
-                    onChange={(e) => {
-                      setRepoUrl(e.target.value);
+            {/* Mode Switcher when GitHub is connected */}
+            {githubConnected && !inspectResult && (
+              <div className="inline-flex rounded-[8px] border border-[#292929] bg-[#0A0A0A] p-1 w-full sm:w-auto">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode('github');
+                    setApiError(null);
+                  }}
+                  className={`flex-1 sm:flex-initial px-3 py-1.5 rounded-[6px] text-[12px] font-medium transition-colors ${
+                    mode === 'github'
+                      ? 'bg-[#171717] text-[#FAFAFA]'
+                      : 'text-[#85858D] hover:text-[#FAFAFA]'
+                  }`}
+                >
+                  Your GitHub repos
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode('url');
+                    setApiError(null);
+                    setTimeout(() => inputRef.current?.focus(), 20);
+                  }}
+                  className={`flex-1 sm:flex-initial px-3 py-1.5 rounded-[6px] text-[12px] font-medium transition-colors ${
+                    mode === 'url'
+                      ? 'bg-[#171717] text-[#FAFAFA]'
+                      : 'text-[#85858D] hover:text-[#FAFAFA]'
+                  }`}
+                >
+                  Paste Git URL
+                </button>
+              </div>
+            )}
+
+            {/* GitHub Repository Picker */}
+            {githubConnected && mode === 'github' && !inspectResult && (
+              <div className="space-y-3">
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <div className="relative flex-1">
+                    <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[#85858D]" />
+                    <Input
+                      value={repoSearch}
+                      onChange={(e) => setRepoSearch(e.target.value)}
+                      placeholder="Search your public & private repositories..."
+                      className="h-9 pl-8 text-[13px]"
+                    />
+                  </div>
+                  <div className="inline-flex rounded-[8px] border border-[#292929] bg-[#0A0A0A] p-0.5 shrink-0">
+                    {(['all', 'public', 'private'] as RepoVisibilityFilter[]).map((vis) => (
+                      <button
+                        key={vis}
+                        type="button"
+                        onClick={() => setVisibilityFilter(vis)}
+                        className={`px-2.5 py-1 rounded-[6px] text-[11px] font-medium capitalize transition-colors ${
+                          visibilityFilter === vis
+                            ? 'bg-[#171717] text-[#FAFAFA]'
+                            : 'text-[#85858D] hover:text-[#FAFAFA]'
+                        }`}
+                      >
+                        {vis}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {reposLoading ? (
+                  <div className="flex items-center justify-center gap-2 py-10 text-[13px] text-[#A1A1AA]">
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <span>Loading your GitHub repositories...</span>
+                  </div>
+                ) : reposError ? (
+                  <div className="rounded-[8px] border border-[#F87171]/30 bg-[#F87171]/10 p-3.5 text-[13px] text-[#F87171] space-y-2">
+                    <div className="flex items-center gap-2">
+                      <AlertCircle className="h-4 w-4 shrink-0" />
+                      <span>{reposError}</span>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => void connectGitHub()}
+                    >
+                      Reconnect GitHub
+                    </Button>
+                  </div>
+                ) : isInspecting ? (
+                  <div className="flex items-center justify-center gap-2 py-10 text-[13px] text-[#A1A1AA]">
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <span>Inspecting {repoUrl.replace('https://github.com/', '')}...</span>
+                  </div>
+                ) : filteredRepos.length === 0 ? (
+                  <div className="rounded-[8px] border border-[#292929] bg-[#0A0A0A] py-8 text-center text-[13px] text-[#85858D]">
+                    No matching repositories found.
+                  </div>
+                ) : (
+                  <div className="divide-y divide-[#292929] rounded-[8px] border border-[#292929] bg-[#0A0A0A] max-h-[260px] overflow-y-auto dark-scrollbar">
+                    {filteredRepos.map((repo) => (
+                      <button
+                        key={repo.id}
+                        type="button"
+                        onClick={() => void handleInspect(repo.url)}
+                        className="w-full flex items-center justify-between gap-3 px-3.5 py-3 text-left hover:bg-[#1C1C1C]/70 transition-colors"
+                      >
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="text-[13px] font-medium text-[#FAFAFA] truncate">
+                              {repo.fullName}
+                            </span>
+                            {repo.private ? (
+                              <span className="inline-flex items-center gap-1 rounded-[5px] border border-[#FBBF24]/25 bg-[#FBBF24]/10 px-1.5 py-0.5 text-[10px] font-medium text-[#FBBF24] shrink-0">
+                                <Lock className="h-2.5 w-2.5" />
+                                Private
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 rounded-[5px] border border-[#292929] bg-[#171717] px-1.5 py-0.5 text-[10px] font-medium text-[#85858D] shrink-0">
+                                <Globe className="h-2.5 w-2.5" />
+                                Public
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-2 text-[11px] text-[#85858D] font-mono">
+                            <span>{repo.defaultBranch}</span>
+                            {repo.language && <span>· {repo.language}</span>}
+                          </div>
+                        </div>
+
+                        <span className="inline-flex items-center gap-1 rounded-[6px] border border-[#292929] bg-[#171717] px-2.5 py-1 text-[12px] font-medium text-[#FAFAFA] shrink-0">
+                          Import
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* URL Paste Input (Default for unlinked users, or Paste URL tab, or after inspection) */}
+            {(mode === 'url' || !githubConnected || inspectResult) && (
+              <div className="space-y-2">
+                {githubConnected && inspectResult && (
+                  <button
+                    type="button"
+                    onClick={() => {
                       setInspectResult(null);
                       setApiError(null);
                     }}
-                    onBlur={() => setTouched(true)}
-                    className="pl-9 font-mono text-[13px]"
-                    aria-invalid={Boolean(validationError)}
-                    required
-                  />
-                </div>
-                {inspectResult && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={handleInspect}
-                    isLoading={isInspecting}
-                    className="h-10 shrink-0 gap-1.5"
-                    title="Re-scan repository"
+                    className="inline-flex items-center gap-1.5 text-[12px] text-[#A1A1AA] hover:text-[#FAFAFA] mb-1"
                   >
-                    <Search className="h-3.5 w-3.5" />
-                    Re-scan
-                  </Button>
+                    <ArrowLeft className="h-3.5 w-3.5" />
+                    Choose a different repository
+                  </button>
+                )}
+
+                <label
+                  htmlFor="modal-repo-url"
+                  className="block text-[13px] font-medium text-[#FAFAFA]"
+                >
+                  Repository URL
+                </label>
+                <div className="flex gap-2">
+                  <div className="relative flex-1">
+                    <LinkIcon
+                      className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-[#85858D]"
+                      aria-hidden="true"
+                    />
+                    <Input
+                      ref={inputRef}
+                      id="modal-repo-url"
+                      type="url"
+                      placeholder="https://github.com/username/repository"
+                      value={repoUrl}
+                      onChange={(e) => {
+                        setRepoUrl(e.target.value);
+                        setInspectResult(null);
+                        setApiError(null);
+                      }}
+                      onBlur={() => setTouched(true)}
+                      className="pl-9 font-mono text-[13px]"
+                      aria-invalid={Boolean(validationError)}
+                      required={mode === 'url' || Boolean(inspectResult)}
+                    />
+                  </div>
+                  {inspectResult && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => void handleInspect()}
+                      isLoading={isInspecting}
+                      className="h-10 shrink-0 gap-1.5"
+                      title="Re-scan repository"
+                    >
+                      <Search className="h-3.5 w-3.5" />
+                      Re-scan
+                    </Button>
+                  )}
+                </div>
+
+                {validationError ? (
+                  <p className="text-[12px] text-[#F87171]">{validationError}</p>
+                ) : (
+                  <p className="text-[12px] text-[#85858D]">
+                    We’ll check for frontend and backend folders.
+                  </p>
                 )}
               </div>
+            )}
 
-              {validationError ? (
-                <p className="text-[12px] text-[#F87171]">{validationError}</p>
-              ) : (
-                <p className="text-[12px] text-[#85858D]">
-                  We’ll check for frontend and backend folders.
-                </p>
-              )}
-            </div>
+            {/* Connect GitHub prompt when not connected */}
+            {!githubConnected && !inspectResult && (
+              <div className="flex items-center justify-between gap-3 rounded-[8px] border border-[#292929] bg-[#0A0A0A] px-3.5 py-2.5">
+                <span className="text-[12px] text-[#A1A1AA]">
+                  Need to deploy a <strong className="text-[#FAFAFA] font-medium">private</strong>{' '}
+                  repository?
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void connectGitHub()}
+                  className="text-[12px] font-medium text-[#FAFAFA] hover:underline shrink-0"
+                >
+                  Connect GitHub →
+                </button>
+              </div>
+            )}
 
             {/* Detected folders */}
             {inspectResult && (
@@ -370,40 +614,40 @@ export function ImportRepositoryModal({ open, onClose }: ImportRepositoryModalPr
                 Cancel
               </Button>
 
-            {!inspectResult ? (
-              <Button
-                type="submit"
-                variant="primary"
-                disabled={!isUrlValid || isInspecting}
-                isLoading={isInspecting}
-                className="gap-1.5"
-              >
-                {isInspecting ? (
-                  'Inspecting...'
-                ) : (
-                  <>
-                    Inspect repository <ArrowRight className="h-3.5 w-3.5" />
-                  </>
-                )}
-              </Button>
-            ) : (
-              <Button
-                type="submit"
-                variant="primary"
-                disabled={isDeploying || isInspecting}
-                isLoading={isDeploying}
-                className="gap-1.5"
-              >
-                {isDeploying ? (
-                  'Deploying...'
-                ) : (
-                  <>
-                    Deploy {activeDir === '.' ? 'root' : activeDir}{' '}
-                    <ArrowRight className="h-3.5 w-3.5" />
-                  </>
-                )}
-              </Button>
-            )}
+              {inspectResult ? (
+                <Button
+                  type="submit"
+                  variant="primary"
+                  disabled={isDeploying || isInspecting}
+                  isLoading={isDeploying}
+                  className="gap-1.5"
+                >
+                  {isDeploying ? (
+                    'Deploying...'
+                  ) : (
+                    <>
+                      Deploy {activeDir === '.' ? 'root' : activeDir}{' '}
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </>
+                  )}
+                </Button>
+              ) : mode === 'url' || !githubConnected ? (
+                <Button
+                  type="submit"
+                  variant="primary"
+                  disabled={!isUrlValid || isInspecting}
+                  isLoading={isInspecting}
+                  className="gap-1.5"
+                >
+                  {isInspecting ? (
+                    'Inspecting...'
+                  ) : (
+                    <>
+                      Inspect repository <ArrowRight className="h-3.5 w-3.5" />
+                    </>
+                  )}
+                </Button>
+              ) : null}
             </div>
           </div>
         </form>
