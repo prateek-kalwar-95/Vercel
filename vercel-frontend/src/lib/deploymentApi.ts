@@ -1,6 +1,75 @@
 import { Deployment, DeploymentStatus } from '../store/useStore';
+import { DetectedProject } from '../components/RepositorySelector';
 import { API_BASE, getDeploymentUrl } from './config';
 import { getAuthHeaders } from './supabase';
+
+export interface InspectRepoResult {
+  cloneUrl: string;
+  branch?: string;
+  suggestedDir?: string;
+  projects: DetectedProject[];
+}
+
+export async function inspectRepository(repoUrl: string): Promise<InspectRepoResult> {
+  const authHeaders = await getAuthHeaders();
+  const res = await fetch(`${API_BASE}/inspect`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...authHeaders,
+    },
+    body: JSON.stringify({ repoUrl: repoUrl.trim() }),
+  });
+
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || `Inspection failed (${res.status})`);
+  }
+  return data as InspectRepoResult;
+}
+
+export interface CreateDeploymentInput {
+  repoUrl: string;
+  rootDir: string;
+  branch?: string;
+}
+
+export interface CreateDeploymentResult {
+  id: string;
+  aliasId: string;
+  cloneUrl: string;
+  expiresAt?: string | null;
+}
+
+export async function createDeployment(
+  input: CreateDeploymentInput
+): Promise<CreateDeploymentResult> {
+  const authHeaders = await getAuthHeaders();
+  const res = await fetch(`${API_BASE}/deploy`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...authHeaders,
+    },
+    body: JSON.stringify({
+      repoUrl: input.repoUrl,
+      rootDir: input.rootDir === '.' ? '' : input.rootDir,
+      branch: input.branch?.trim() || undefined,
+    }),
+  });
+
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || `Server error: ${res.status}`);
+  }
+
+  return {
+    id: data.id,
+    aliasId: data.aliasId || data.id,
+    cloneUrl: data.cloneUrl || input.repoUrl,
+    expiresAt: data.expiresAt || null,
+  };
+}
 
 export interface RedeployResult {
   id: string;

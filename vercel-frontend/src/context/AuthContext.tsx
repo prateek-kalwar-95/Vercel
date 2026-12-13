@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import type { Session, User } from '@supabase/supabase-js';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import {
@@ -49,40 +49,51 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authMode, setAuthMode] = useState<AuthMode>('signin');
 
+  const syncQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const lastProviderTokenRef = useRef<string | null>(null);
   const showToast = useToast((state) => state.showToast);
 
-  const syncUserSessionData = useCallback(async (nextSession: Session) => {
-    const accessToken = nextSession.access_token;
+  const syncUserSessionData = useCallback(
+    (nextSession: Session) => {
+      syncQueueRef.current = syncQueueRef.current.then(async () => {
+        const accessToken = nextSession.access_token;
+        const providerToken = nextSession.provider_token;
 
-    if (nextSession.provider_token) {
-      try {
-        const ghConn = await connectGitHubToken(nextSession.provider_token, accessToken);
-        setGithubConnected(Boolean(ghConn.connected));
-        setGithubUsername(ghConn.username || null);
-        setGithubAvatarUrl(ghConn.avatarUrl || null);
-      } catch {
-        // Fallback to status check below
-      }
-    } else {
-      try {
-        const status = await fetchGitHubStatus(accessToken);
-        setGithubConnected(Boolean(status.connected));
-        setGithubUsername(status.username || null);
-        setGithubAvatarUrl(status.avatarUrl || null);
-      } catch {
-        setGithubConnected(false);
-        setGithubUsername(null);
-        setGithubAvatarUrl(null);
-      }
-    }
+        if (providerToken && providerToken !== lastProviderTokenRef.current) {
+          lastProviderTokenRef.current = providerToken;
+          try {
+            const ghConn = await connectGitHubToken(providerToken, accessToken);
+            setGithubConnected(Boolean(ghConn.connected));
+            setGithubUsername(ghConn.username || null);
+            setGithubAvatarUrl(ghConn.avatarUrl || null);
+          } catch (err: any) {
+            lastProviderTokenRef.current = null;
+            showToast(
+              err?.message || 'GitHub authorized, but backend failed to save GitHub token.',
+              'error'
+            );
+          }
+        } else if (!lastProviderTokenRef.current) {
+          try {
+            const status = await fetchGitHubStatus(accessToken);
+            setGithubConnected(Boolean(status.connected));
+            setGithubUsername(status.username || null);
+            setGithubAvatarUrl(status.avatarUrl || null);
+          } catch {
+            // Keep current state if backend status call fails transiently
+          }
+        }
 
-    try {
-      const { deployments, activeByAlias } = await fetchCloudDeployments(accessToken);
-      useStore.getState().syncCloudDeployments(deployments, activeByAlias);
-    } catch {
-      // Backend might be unreachable temporarily; keep local state intact
-    }
-  }, []);
+        try {
+          const { deployments, activeByAlias } = await fetchCloudDeployments(accessToken);
+          useStore.getState().syncCloudDeployments(deployments, activeByAlias);
+        } catch {
+          // Backend might be unreachable temporarily; keep local state intact
+        }
+      });
+    },
+    [showToast]
+  );
 
   useEffect(() => {
     if (!supabase) {
@@ -91,25 +102,31 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
 
     let mounted = true;
+
+    const { data: listener } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      if (!mounted) return;
+      setSession(nextSession);
+      setUser(nextSession?.user ?? null);
+      setIsLoading(false);
+
+      if (nextSession) {
+        syncUserSessionData(nextSession);
+      } else {
+        lastProviderTokenRef.current = null;
+        setGithubConnected(false);
+        setGithubUsername(null);
+        setGithubAvatarUrl(null);
+      }
+    });
+
+    // Ensure loading clears even if no auth event fires immediately
     supabase.auth.getSession().then(({ data }) => {
       if (!mounted) return;
       setSession(data.session);
       setUser(data.session?.user ?? null);
       setIsLoading(false);
       if (data.session) {
-        void syncUserSessionData(data.session);
-      }
-    });
-
-    const { data: listener } = supabase.auth.onAuthStateChange((_event, nextSession) => {
-      setSession(nextSession);
-      setUser(nextSession?.user ?? null);
-      if (nextSession) {
-        void syncUserSessionData(nextSession);
-      } else {
-        setGithubConnected(false);
-        setGithubUsername(null);
-        setGithubAvatarUrl(null);
+        syncUserSessionData(data.session);
       }
     });
 
@@ -184,7 +201,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [startGitHubOAuth]);
 
   const connectGitHub = useCallback(async () => {
-    // Require user to sign in first before connecting GitHub
     if (!user) {
       showToast('Sign in first to connect your GitHub account', 'info');
       setAuthMode('signin');
@@ -213,6 +229,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const disconnectGitHub = useCallback(async () => {
     await disconnectGitHubAccount();
+    lastProviderTokenRef.current = null;
     setGithubConnected(false);
     setGithubUsername(null);
     setGithubAvatarUrl(null);
@@ -235,6 +252,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const signOut = useCallback(async () => {
     if (!supabase) return;
     await supabase.auth.signOut();
+    lastProviderTokenRef.current = null;
     setGithubConnected(false);
     setGithubUsername(null);
     setGithubAvatarUrl(null);

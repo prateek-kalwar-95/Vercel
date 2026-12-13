@@ -277,6 +277,14 @@ export function Dashboard({ initialImportOpen = false }: { initialImportOpen?: b
 
   const hasFilters = Boolean(search.trim()) || statusFilter !== 'ALL';
 
+  const handleNewDeploymentClick = () => {
+    if (user) {
+      navigate('/new');
+    } else {
+      setImportOpen(true);
+    }
+  };
+
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -294,11 +302,11 @@ export function Dashboard({ initialImportOpen = false }: { initialImportOpen?: b
         </div>
 
         <div className="flex items-center gap-2.5 shrink-0">
-          {githubConnected ? (
+          {user && githubConnected && (
             <div className="inline-flex items-center rounded-[8px] border border-[#292929] bg-[#111111] overflow-hidden">
               <button
                 type="button"
-                onClick={() => setImportOpen(true)}
+                onClick={() => navigate('/new')}
                 title="Import from your GitHub repositories"
                 className="inline-flex items-center gap-2 h-9 px-3 text-[13px] font-medium text-[#FAFAFA] hover:bg-[#1C1C1C] transition-colors"
               >
@@ -322,7 +330,9 @@ export function Dashboard({ initialImportOpen = false }: { initialImportOpen?: b
                 <Unlink className="h-3.5 w-3.5" />
               </button>
             </div>
-          ) : (
+          )}
+
+          {user && !githubConnected && (
             <Button
               variant="outline"
               size="md"
@@ -345,7 +355,7 @@ export function Dashboard({ initialImportOpen = false }: { initialImportOpen?: b
           <Button
             variant="primary"
             size="md"
-            onClick={() => setImportOpen(true)}
+            onClick={handleNewDeploymentClick}
             className="gap-1.5 shrink-0"
           >
             <Plus className="h-4 w-4" />
@@ -353,27 +363,6 @@ export function Dashboard({ initialImportOpen = false }: { initialImportOpen?: b
           </Button>
         </div>
       </div>
-
-      {/* Guest 6-Hour Notice */}
-      {!user && (
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-[8px] border border-[#292929] bg-[#111111] px-4 py-3 text-[13px]">
-          <span className="text-[#A1A1AA]">
-            <strong className="text-[#FAFAFA] font-medium">Guest mode:</strong> deployments stay
-            live for <span className="text-[#FBBF24] font-medium">6 hours</span> and then
-            auto-delete. Sign in for permanent hosting, Instant Rollback, Promote, and Custom
-            Domains.
-          </span>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => openAuthModal('signup')}
-            className="shrink-0"
-          >
-            Sign up free
-          </Button>
-        </div>
-      )}
 
       {/* Search & Filters */}
       <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
@@ -435,7 +424,7 @@ export function Dashboard({ initialImportOpen = false }: { initialImportOpen?: b
           title="No deployments yet"
           description="Import a GitHub repository to build and deploy your first static project."
           actionLabel="New deployment"
-          onAction={() => setImportOpen(true)}
+          onAction={handleNewDeploymentClick}
         />
       ) : filteredDeployments.length === 0 ? (
         <EmptyState
