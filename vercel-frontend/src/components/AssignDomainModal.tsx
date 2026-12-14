@@ -1,9 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AlertCircle, Globe, X } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Globe, Loader2, X } from 'lucide-react';
 import { Deployment, useStore } from '../store/useStore';
 import { useToast } from '../store/useToast';
 import { DEPLOY_DOMAIN, DEPLOY_PROTOCOL } from '../lib/config';
-import { assignDeploymentDomain } from '../lib/deploymentApi';
+import {
+  assignDeploymentDomain,
+  checkDomainAvailability,
+} from '../lib/deploymentApi';
 import { Button } from './ui/Button';
 
 interface AssignDomainModalProps {
@@ -11,10 +14,17 @@ interface AssignDomainModalProps {
   onClose: () => void;
 }
 
+type AvailabilityState =
+  | { status: 'idle'; message?: string }
+  | { status: 'checking'; message?: string }
+  | { status: 'available'; message: string }
+  | { status: 'unavailable'; message: string };
+
 export function AssignDomainModal({ deployment, onClose }: AssignDomainModalProps) {
   const [subdomain, setSubdomain] = useState('');
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [availability, setAvailability] = useState<AvailabilityState>({ status: 'idle' });
 
   const inputRef = useRef<HTMLInputElement>(null);
   const updateDeploymentMeta = useStore((state) => state.updateDeploymentMeta);
@@ -25,29 +35,83 @@ export function AssignDomainModal({ deployment, onClose }: AssignDomainModalProp
     if (!deployment) return;
     setSubdomain(deployment.aliasId || deployment.id);
     setError(null);
+    setAvailability({ status: 'idle' });
 
     const timer = setTimeout(() => {
       inputRef.current?.focus();
       inputRef.current?.select();
     }, 20);
 
+    return () => clearTimeout(timer);
+  }, [deployment?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!deployment) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !isSaving) {
         onClose();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
-    return () => {
-      clearTimeout(timer);
-      window.removeEventListener('keydown', handleKeyDown);
-    };
+    return () => window.removeEventListener('keydown', handleKeyDown);
   }, [deployment, isSaving, onClose]);
+
+  useEffect(() => {
+    if (!deployment) return;
+    const trimmed = subdomain.trim().toLowerCase();
+    if (!trimmed) {
+      setAvailability({ status: 'idle' });
+      return;
+    }
+
+    let cancelled = false;
+    setAvailability({ status: 'checking' });
+
+    const timer = setTimeout(async () => {
+      try {
+        const result = await checkDomainAvailability(trimmed, deployment.id);
+        if (cancelled) return;
+        if (result.available) {
+          setAvailability({
+            status: 'available',
+            message: result.isSameDeployment
+              ? `${result.aliasId}.${DEPLOY_DOMAIN} is currently assigned to this deployment.`
+              : `${result.aliasId}.${DEPLOY_DOMAIN} is available.`,
+          });
+        } else {
+          setAvailability({
+            status: 'unavailable',
+            message:
+              result.reason ||
+              `"${result.aliasId}.${DEPLOY_DOMAIN}" is already taken.`,
+          });
+        }
+      } catch (err: any) {
+        if (cancelled) return;
+        setAvailability({
+          status: 'unavailable',
+          message: err?.message || 'Invalid subdomain.',
+        });
+      }
+    }, 280);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [subdomain, deployment]);
 
   if (!deployment) return null;
 
+  const isSubmitDisabled =
+    !subdomain.trim() ||
+    isSaving ||
+    availability.status === 'checking' ||
+    availability.status === 'unavailable';
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!subdomain.trim() || isSaving) return;
+    if (isSubmitDisabled) return;
 
     setIsSaving(true);
     setError(null);
@@ -136,6 +200,27 @@ export function AssignDomainModal({ deployment, onClose }: AssignDomainModalProp
               <p className="text-[12px] text-[#85858D] font-mono truncate">
                 Preview: {DEPLOY_PROTOCOL}://{subdomain.trim() || deployment.id}.{DEPLOY_DOMAIN}
               </p>
+
+              {availability.status === 'checking' && (
+                <div className="flex items-center gap-1.5 text-[12px] text-[#85858D] pt-0.5">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+                  <span>Checking availability...</span>
+                </div>
+              )}
+
+              {availability.status === 'available' && (
+                <div className="flex items-center gap-1.5 text-[12px] text-[#4ADE80] pt-0.5">
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                  <span>{availability.message}</span>
+                </div>
+              )}
+
+              {availability.status === 'unavailable' && (
+                <div className="flex items-start gap-1.5 text-[12px] text-[#F87171] pt-0.5">
+                  <AlertCircle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                  <span>{availability.message}</span>
+                </div>
+              )}
             </div>
 
             {error && (
@@ -154,7 +239,7 @@ export function AssignDomainModal({ deployment, onClose }: AssignDomainModalProp
               type="submit"
               variant="primary"
               isLoading={isSaving}
-              disabled={!subdomain.trim() || isSaving}
+              disabled={isSubmitDisabled}
             >
               Save domain
             </Button>

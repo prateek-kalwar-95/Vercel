@@ -228,6 +228,32 @@ export async function assignDeploymentDomain(
   return data as AliasUpdateResult;
 }
 
+export interface DomainAvailabilityResult {
+  aliasId: string;
+  available: boolean;
+  isSameDeployment?: boolean;
+  reason?: string;
+  url: string;
+}
+
+export async function checkDomainAvailability(
+  subdomain: string,
+  deploymentId: string
+): Promise<DomainAvailabilityResult> {
+  const authHeaders = await getAuthHeaders();
+  const clean = subdomain.trim().toLowerCase();
+  const res = await fetch(
+    `${API_BASE}/alias/${encodeURIComponent(clean)}?deploymentId=${encodeURIComponent(deploymentId)}`,
+    { headers: authHeaders }
+  );
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || 'Invalid subdomain.');
+  }
+  return data as DomainAvailabilityResult;
+}
+
 export interface DeleteDeploymentResult {
   deleted: boolean;
   id: string;

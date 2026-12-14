@@ -177,10 +177,19 @@ async function getDeploymentEnvWithFallback(id: string): Promise<StoredEnvVarIte
     return [];
 }
 
+function normalizeRepoKey(raw?: string | null): string {
+    return (raw || "").replace(/\.git$/i, "").trim().toLowerCase();
+}
+
+function normalizeDirKey(raw?: string | null): string {
+    return (raw || "").trim().toLowerCase();
+}
+
 class AliasConflictError extends Error {
-    constructor(subdomain: string) {
+    constructor(subdomain: string, reason?: string) {
         super(
-            `"${subdomain}.${deployBaseDomain}" is already taken by another user. Please choose a different subdomain.`
+            reason ||
+                `"${subdomain}.${deployBaseDomain}" is already taken by another user. Please choose a different subdomain.`
         );
         this.name = "AliasConflictError";
     }
@@ -189,7 +198,12 @@ class AliasConflictError extends Error {
 async function assertAliasAvailable(
     aliasId: string,
     requesterUserId: string | null,
-    options: { currentDeploymentId?: string | undefined; allowGuestRedeployId?: string | undefined } = {}
+    options: {
+        currentDeploymentId?: string | undefined;
+        allowGuestRedeployId?: string | undefined;
+        repoUrl?: string | undefined;
+        rootDir?: string | undefined;
+    } = {}
 ): Promise<void> {
     const [redisTargetId, directDeploymentMeta, dbOwner] = await Promise.all([
         subscriber.get(`alias:${aliasId}`),
@@ -215,11 +229,33 @@ async function assertAliasAvailable(
             ? directDeploymentMeta
             : await getDeploymentMetaWithFallback(existingTargetId);
 
+    // If the previously pointed deployment no longer exists or expired, the alias is free
+    if (!targetMeta.status) {
+        return;
+    }
+
     const ownerUserId = targetMeta.userId || dbOwner?.userId || null;
 
     if (ownerUserId) {
         if (!requesterUserId || ownerUserId !== requesterUserId) {
             throw new AliasConflictError(aliasId);
+        }
+
+        if (options.repoUrl) {
+            const sameRepo =
+                normalizeRepoKey(targetMeta.repoUrl) === normalizeRepoKey(options.repoUrl);
+            const sameDir =
+                normalizeDirKey(targetMeta.rootDir) === normalizeDirKey(options.rootDir);
+            if (!sameRepo || !sameDir) {
+                const otherName =
+                    targetMeta.repoUrl
+                        ?.replace(/^https?:\/\/github\.com\//i, "")
+                        .replace(/\.git$/i, "") || existingTargetId;
+                throw new AliasConflictError(
+                    aliasId,
+                    `"${aliasId}.${deployBaseDomain}" is already in use by project "${otherName}". Choose a different subdomain.`
+                );
+            }
         }
         return;
     }
@@ -1318,6 +1354,8 @@ app.post("/deploy", async (req, res) => {
         if (hasRequestedAlias) {
             await assertAliasAvailable(rawAlias, user?.id || null, {
                 allowGuestRedeployId: redeployOf || undefined,
+                repoUrl: parsed.cloneUrl,
+                rootDir,
             });
         }
 
@@ -1596,10 +1634,45 @@ app.get("/status", async (req, res) => {
 app.get("/alias/:aliasId", async (req, res) => {
     try {
         const aliasId = normalizeSubdomain(req.params.aliasId || "");
-        const activeDeploymentId = await getActiveAliasWithFallback(aliasId);
+        const deploymentId =
+            typeof req.query.deploymentId === "string" ? req.query.deploymentId.trim() : "";
+
+        const [activeDeploymentId, user] = await Promise.all([
+            getActiveAliasWithFallback(aliasId),
+            deploymentId ? verifyAccessToken(extractToken(req)) : Promise.resolve(null),
+        ]);
+
+        let available = !activeDeploymentId;
+        let reason: string | undefined;
+        let isSameDeployment = false;
+
+        if (deploymentId) {
+            const depMeta = await getDeploymentMetaWithFallback(deploymentId);
+            isSameDeployment = activeDeploymentId === deploymentId;
+            try {
+                await assertAliasAvailable(aliasId, user?.id || null, {
+                    currentDeploymentId: deploymentId,
+                    repoUrl: depMeta.repoUrl,
+                    rootDir: depMeta.rootDir,
+                });
+                available = true;
+            } catch (err) {
+                available = false;
+                reason =
+                    err instanceof Error
+                        ? err.message
+                        : `"${aliasId}.${deployBaseDomain}" is already taken.`;
+            }
+        } else if (activeDeploymentId) {
+            reason = `"${aliasId}.${deployBaseDomain}" is already taken.`;
+        }
+
         res.json({
             aliasId,
             activeDeploymentId: activeDeploymentId || null,
+            available,
+            isSameDeployment,
+            reason,
             url: buildDeployUrl(aliasId),
         });
     } catch (error) {
@@ -1649,7 +1722,11 @@ app.post("/deployments/:id/promote", async (req, res) => {
                 ? normalizeSubdomain(req.body.aliasId)
                 : meta.aliasId || id;
 
-        await assertAliasAvailable(aliasId, user.id, { currentDeploymentId: id });
+        await assertAliasAvailable(aliasId, user.id, {
+            currentDeploymentId: id,
+            repoUrl: meta.repoUrl,
+            rootDir: meta.rootDir,
+        });
 
         const url = buildDeployUrl(aliasId);
         await publisher.set(`alias:${aliasId}`, id);
@@ -1707,7 +1784,22 @@ app.post("/deployments/:id/domain", async (req, res) => {
             return;
         }
 
-        await assertAliasAvailable(subdomain, user.id, { currentDeploymentId: id });
+        await assertAliasAvailable(subdomain, user.id, {
+            currentDeploymentId: id,
+            repoUrl: meta.repoUrl,
+            rootDir: meta.rootDir,
+        });
+
+        const previousAliasId = meta.aliasId;
+        if (previousAliasId && previousAliasId !== subdomain && previousAliasId !== id) {
+            const previousTarget = await getActiveAliasWithFallback(previousAliasId);
+            if (previousTarget === id) {
+                await Promise.all([
+                    publisher.del(`alias:${previousAliasId}`),
+                    deleteActiveAliasRecord(previousAliasId),
+                ]);
+            }
+        }
 
         const url = buildDeployUrl(subdomain);
         await publisher.set(`alias:${subdomain}`, id);
@@ -1820,21 +1912,17 @@ app.delete("/deployments/:id", async (req, res) => {
         const idsToPurge = new Set<string>([id]);
 
         if (scope === "project") {
-            const normalizeRepo = (raw?: string | null) =>
-                (raw || "").replace(/\.git$/i, "").trim().toLowerCase();
-            const normalizeDir = (raw?: string | null) => (raw || "").trim().toLowerCase();
-
-            const targetRepo = normalizeRepo(meta.repoUrl);
-            const targetDir = normalizeDir(meta.rootDir);
+            const targetRepo = normalizeRepoKey(meta.repoUrl);
+            const targetDir = normalizeDirKey(meta.rootDir);
 
             if (meta.userId && targetRepo) {
                 const { deployments } = await fetchUserDeployments(meta.userId);
                 for (const row of deployments as Array<Record<string, unknown>>) {
                     const rowId = typeof row.id === "string" ? row.id : "";
-                    const rowRepo = normalizeRepo(
+                    const rowRepo = normalizeRepoKey(
                         typeof row.repo_url === "string" ? row.repo_url : ""
                     );
-                    const rowDir = normalizeDir(
+                    const rowDir = normalizeDirKey(
                         typeof row.root_dir === "string" ? row.root_dir : ""
                     );
                     if (rowId && rowRepo === targetRepo && rowDir === targetDir) {
@@ -1858,9 +1946,9 @@ app.delete("/deployments/:id", async (req, res) => {
                 if (!candidateMeta.status) continue;
                 const sameOwner = (candidateMeta.userId || "") === (meta.userId || "");
                 const sameRepo = targetRepo
-                    ? normalizeRepo(candidateMeta.repoUrl) === targetRepo
+                    ? normalizeRepoKey(candidateMeta.repoUrl) === targetRepo
                     : false;
-                const sameDir = normalizeDir(candidateMeta.rootDir) === targetDir;
+                const sameDir = normalizeDirKey(candidateMeta.rootDir) === targetDir;
                 if (sameOwner && sameRepo && sameDir) {
                     idsToPurge.add(candidateId);
                 }
