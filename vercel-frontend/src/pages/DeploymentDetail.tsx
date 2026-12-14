@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { AlertCircle, FolderGit2 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
@@ -111,8 +111,12 @@ export function DeploymentDetail() {
   const [isDeleting, setIsDeleting] = useState(false);
   const [assignDomainOpen, setAssignDomainOpen] = useState(false);
   const [lastActiveStatus, setLastActiveStatus] = useState<DeploymentStatus | null>(null);
+  const [logsResolved, setLogsResolved] = useState(false);
+  const isTerminalRef = useRef(false);
 
   useEffect(() => {
+    isTerminalRef.current =
+      deployment?.status === 'LIVE' || deployment?.status === 'FAILED';
     if (deployment?.status && deployment.status !== 'FAILED') {
       setLastActiveStatus(deployment.status);
     }
@@ -124,6 +128,7 @@ export function DeploymentDetail() {
 
     let closed = false;
     let eventSource: EventSource | null = null;
+    setLogsResolved(false);
 
     const connect = async () => {
       const token = await getAccessToken();
@@ -172,6 +177,7 @@ export function DeploymentDetail() {
           if (Array.isArray(data.logs) && data.logs.length > 0) {
             setLogs(id, data.logs.map(formatLogEntry));
           }
+          setLogsResolved(true);
 
           if (uiStatus === 'LIVE' || uiStatus === 'FAILED') {
             setIsStreaming(false);
@@ -225,8 +231,10 @@ export function DeploymentDetail() {
       });
 
       eventSource.onerror = () => {
-        if (eventSource?.readyState === EventSource.CLOSED) {
+        if (eventSource?.readyState === EventSource.CLOSED || isTerminalRef.current) {
+          eventSource?.close();
           setIsStreaming(false);
+          setLogsResolved(true);
         } else {
           setStreamError('Live log stream disconnected. Attempting to reconnect...');
         }
@@ -365,6 +373,8 @@ export function DeploymentDetail() {
   }
 
   const isTerminal = deployment.status === 'LIVE' || deployment.status === 'FAILED';
+  const showExpiredLogsView =
+    isTerminal && !isStreaming && logsResolved && deployment.logs.length === 0;
   const aliasKey = deployment.aliasId || deployment.id;
   const activeId = activeByAlias[aliasKey] || aliasKey;
   const isActiveProduction =
@@ -375,6 +385,15 @@ export function DeploymentDetail() {
       new Date(deployment.createdAt).getTime() <
         new Date(activeDeployment.createdAt).getTime()
   );
+
+  const handleOpenAssignDomain = () => {
+    if (!user) {
+      showToast('Sign in to assign custom domains', 'info');
+      openAuthModal('signin');
+      return;
+    }
+    setAssignDomainOpen(true);
+  };
 
   return (
     <div className="space-y-6">
@@ -387,18 +406,16 @@ export function DeploymentDetail() {
         onCopyUrl={(url) => void handleCopyUrl(url)}
         onRedeploy={() => void handleRedeploy()}
         onPromote={(mode) => void handlePromoteOrRollback(mode)}
-        onAssignDomain={() => {
-          if (!user) {
-            showToast('Sign in to assign custom domains', 'info');
-            openAuthModal('signin');
-            return;
-          }
-          setAssignDomainOpen(true);
-        }}
+        onAssignDomain={handleOpenAssignDomain}
         onRequestDelete={() => setConfirmDeleteOpen(true)}
       />
 
-      <DeploymentMetadata deployment={deployment} />
+      <DeploymentMetadata
+        deployment={deployment}
+        isActiveProduction={isActiveProduction}
+        onCopyUrl={(url) => void handleCopyUrl(url)}
+        onAssignDomain={handleOpenAssignDomain}
+      />
 
       {streamError && !isTerminal && (
         <div
@@ -410,21 +427,31 @@ export function DeploymentDetail() {
         </div>
       )}
 
-      {/* Two-column main content: ~25% timeline / ~75% build logs */}
-      <div className="grid grid-cols-1 lg:grid-cols-[minmax(220px,1fr)_minmax(0,3fr)] gap-8 pt-1 items-start">
+      {showExpiredLogsView ? (
         <DeploymentTimeline
           status={deployment.status}
           logs={deployment.logs}
           lastActiveStatus={lastActiveStatus}
+          orientation="horizontal"
+          logsExpired
         />
+      ) : (
+        /* Two-column main content: ~25% timeline / ~75% build logs */
+        <div className="grid grid-cols-1 lg:grid-cols-[minmax(220px,1fr)_minmax(0,3fr)] gap-8 pt-1 items-start">
+          <DeploymentTimeline
+            status={deployment.status}
+            logs={deployment.logs}
+            lastActiveStatus={lastActiveStatus}
+          />
 
-        <BuildLogViewer
-          deploymentId={deployment.id}
-          logs={deployment.logs}
-          isStreaming={isStreaming}
-          isTerminal={isTerminal}
-        />
-      </div>
+          <BuildLogViewer
+            deploymentId={deployment.id}
+            logs={deployment.logs}
+            isStreaming={isStreaming}
+            isTerminal={isTerminal}
+          />
+        </div>
+      )}
 
       <EnvironmentVariablesPanel
         deploymentId={deployment.id}

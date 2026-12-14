@@ -1,5 +1,5 @@
 import React from 'react';
-import { Check, Loader2, X } from 'lucide-react';
+import { Check, CheckCircle2, Clock, Loader2, Terminal, X, XCircle } from 'lucide-react';
 import { DeploymentStatus } from '../../store/useStore';
 import { cn } from '../../lib/utils';
 
@@ -43,18 +43,167 @@ interface DeploymentTimelineProps {
   status: DeploymentStatus;
   logs: string[];
   lastActiveStatus?: DeploymentStatus | null;
+  orientation?: 'vertical' | 'horizontal';
+  logsExpired?: boolean;
 }
 
 export function DeploymentTimeline({
   status,
   logs,
   lastActiveStatus,
+  orientation = 'vertical',
+  logsExpired = false,
 }: DeploymentTimelineProps) {
   const isFailed = status === 'FAILED';
   const isLive = status === 'LIVE';
   const activeIndex = isFailed
     ? inferFailedIndex(logs, lastActiveStatus)
     : STAGE_INDEX[status];
+
+  const completedCount = isLive ? STAGES.length : Math.max(0, activeIndex);
+
+  if (orientation === 'horizontal') {
+    return (
+      <section
+        aria-label="Deployment stages"
+        className="rounded-[10px] border border-[#292929] bg-[#0A0A0A] overflow-hidden"
+      >
+        {/* Top bar */}
+        <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
+          <h2 className="text-[16px] font-semibold tracking-[-0.015em] text-[#FAFAFA]">
+            Deployment stages
+          </h2>
+
+          {isLive ? (
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-[#4ADE80]/25 bg-[#4ADE80]/10 px-2.5 py-0.5 text-[12px] font-medium text-[#4ADE80]">
+              <CheckCircle2 className="h-3.5 w-3.5" />
+              <span>6 of 6 completed</span>
+            </span>
+          ) : isFailed ? (
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-[#F87171]/25 bg-[#F87171]/10 px-2.5 py-0.5 text-[12px] font-medium text-[#F87171]">
+              <XCircle className="h-3.5 w-3.5" />
+              <span>Failed ({completedCount} of 6 completed)</span>
+            </span>
+          ) : null}
+        </div>
+
+        {/* Desktop horizontal stepper */}
+        <ol className="hidden md:grid grid-cols-6 px-5 pt-2 pb-6">
+          {STAGES.map((stage, index) => {
+            const isFirst = index === 0;
+            const isLast = index === STAGES.length - 1;
+            const isCompleted = isLive ? true : index < activeIndex;
+            const isCurrent = !isLive && !isFailed && index === activeIndex;
+            const isStageFailed = isFailed && index === activeIndex;
+
+            const leftTrackComplete = !isFirst && (isLive || index <= activeIndex);
+            const rightTrackComplete = !isLast && (isLive || isCompleted);
+
+            return (
+              <li key={stage.status} className="relative flex flex-col items-center text-center">
+                <div className="relative flex w-full items-center justify-center h-6">
+                  {!isFirst && (
+                    <span
+                      aria-hidden="true"
+                      className={cn(
+                        'absolute left-0 right-1/2 top-1/2 -translate-y-1/2 h-[2px]',
+                        leftTrackComplete ? 'bg-[#4ADE80]/55' : 'bg-[#292929]'
+                      )}
+                    />
+                  )}
+                  {!isLast && (
+                    <span
+                      aria-hidden="true"
+                      className={cn(
+                        'absolute left-1/2 right-0 top-1/2 -translate-y-1/2 h-[2px]',
+                        rightTrackComplete ? 'bg-[#4ADE80]/55' : 'bg-[#292929]'
+                      )}
+                    />
+                  )}
+
+                  <div
+                    className={cn(
+                      'relative z-10 flex h-5 w-5 shrink-0 items-center justify-center rounded-full transition-colors duration-150',
+                      isCompleted && 'bg-[#4ADE80] text-[#0A0A0A]',
+                      isCurrent && 'border border-[#404040] bg-[#111111] text-[#FBBF24]',
+                      isStageFailed && 'bg-[#F87171] text-[#0A0A0A]',
+                      !isCompleted && !isCurrent && !isStageFailed && 'border border-[#292929] bg-[#0A0A0A]'
+                    )}
+                  >
+                    {isCompleted && <Check className="h-3 w-3 stroke-[2.75]" />}
+                    {isCurrent && <Loader2 className="h-3 w-3 animate-spin" />}
+                    {isStageFailed && <X className="h-3 w-3 stroke-[2.75]" />}
+                  </div>
+                </div>
+
+                <span
+                  className={cn(
+                    'mt-2.5 px-1 text-[12px] font-medium leading-snug',
+                    isCompleted || isCurrent ? 'text-[#FAFAFA]' : isStageFailed ? 'text-[#F87171]' : 'text-[#85858D]'
+                  )}
+                >
+                  {stage.label}
+                </span>
+              </li>
+            );
+          })}
+        </ol>
+
+        {/* Mobile compact two-column grid */}
+        <ol className="grid md:hidden grid-cols-2 gap-x-4 gap-y-3 px-5 pb-5">
+          {STAGES.map((stage, index) => {
+            const isCompleted = isLive ? true : index < activeIndex;
+            const isCurrent = !isLive && !isFailed && index === activeIndex;
+            const isStageFailed = isFailed && index === activeIndex;
+
+            return (
+              <li key={stage.status} className="flex items-center gap-2.5 min-w-0">
+                <div
+                  className={cn(
+                    'flex h-5 w-5 shrink-0 items-center justify-center rounded-full',
+                    isCompleted && 'bg-[#4ADE80] text-[#0A0A0A]',
+                    isCurrent && 'border border-[#404040] bg-[#111111] text-[#FBBF24]',
+                    isStageFailed && 'bg-[#F87171] text-[#0A0A0A]',
+                    !isCompleted && !isCurrent && !isStageFailed && 'border border-[#292929] bg-[#0A0A0A]'
+                  )}
+                >
+                  {isCompleted && <Check className="h-3 w-3 stroke-[2.75]" />}
+                  {isCurrent && <Loader2 className="h-3 w-3 animate-spin" />}
+                  {isStageFailed && <X className="h-3 w-3 stroke-[2.75]" />}
+                </div>
+                <span
+                  className={cn(
+                    'text-[12px] font-medium truncate',
+                    isCompleted || isCurrent ? 'text-[#FAFAFA]' : isStageFailed ? 'text-[#F87171]' : 'text-[#85858D]'
+                  )}
+                >
+                  {stage.label}
+                </span>
+              </li>
+            );
+          })}
+        </ol>
+
+        {/* Bottom Build Logs / Logs Expired footer */}
+        {logsExpired && (
+          <div className="flex flex-wrap items-center gap-3 border-t border-[#292929] bg-[#111111]/60 px-5 py-3">
+            <div className="inline-flex items-center gap-2 text-[13px] font-medium text-[#FAFAFA]">
+              <Terminal className="h-3.5 w-3.5 text-[#85858D]" />
+              <span>Build logs</span>
+            </div>
+            <span className="h-3.5 w-px bg-[#292929]" aria-hidden="true" />
+            <div
+              title="Build logs are retained in Redis for 24 hours after deployment"
+              className="inline-flex items-center gap-1.5 text-[12px] text-[#85858D]"
+            >
+              <Clock className="h-3.5 w-3.5" />
+              <span>Logs expired</span>
+            </div>
+          </div>
+        )}
+      </section>
+    );
+  }
 
   return (
     <div className="space-y-4">
