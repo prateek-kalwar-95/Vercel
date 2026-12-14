@@ -1,9 +1,8 @@
-import React, { useState } from 'react';
+import React from 'react';
 import { Link } from 'react-router-dom';
 import {
   ArrowUpCircle,
   ArrowUpRight,
-  Check,
   Clock,
   Code2,
   Copy,
@@ -19,6 +18,7 @@ import { DeploymentStatus } from '../DeploymentStatus';
 import { Button } from '../ui/Button';
 import { ActionMenu, ActionMenuItem } from '../ui/ActionMenu';
 import { GitHubIcon } from '../ui/GitHubIcon';
+import { ProjectIcon } from '../ProjectIcon';
 
 interface DeploymentHeaderProps {
   deployment: Deployment;
@@ -45,21 +45,15 @@ export function DeploymentHeader({
   onAssignDomain,
   onRequestDelete,
 }: DeploymentHeaderProps) {
-  const [copied, setCopied] = useState(false);
   const { goToDashboard } = useAppNavigation();
 
   const isLive = deployment.status === 'LIVE' && Boolean(deployment.url);
-  const displayUrl = deployment.url
-    ? deployment.url.replace(/^https?:\/\//, '')
-    : null;
   const canSwitchAlias = isLive && !isActiveProduction;
   const ttlText = formatRemainingTtl(deployment.expiresAt);
 
   const handleCopy = () => {
     if (!deployment.url) return;
     onCopyUrl(deployment.url);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1800);
   };
 
   const menuItems: ActionMenuItem[] = [
@@ -149,7 +143,8 @@ export function DeploymentHeader({
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div className="min-w-0 space-y-1.5">
           <div className="flex flex-wrap items-center gap-3">
-            <h1 className="text-[28px] sm:text-[32px] font-semibold tracking-[-0.025em] text-[#FAFAFA] leading-tight break-words">
+            <ProjectIcon seed={deployment.repoName} />
+            <h1 className="text-[26px] sm:text-[30px] font-semibold tracking-[-0.025em] text-[#FAFAFA] leading-tight break-words">
               {deployment.repoName}
             </h1>
             <DeploymentStatus status={deployment.status} />
@@ -166,37 +161,8 @@ export function DeploymentHeader({
             )}
           </div>
 
-          {isLive && deployment.url && displayUrl ? (
-            <div className="flex flex-wrap items-center gap-2 min-w-0">
-              <a
-                href={deployment.url}
-                target="_blank"
-                rel="noreferrer"
-                className="font-mono text-[13px] text-[#A1A1AA] hover:text-[#FAFAFA] transition-colors duration-150 truncate"
-              >
-                {displayUrl}
-              </a>
-              <button
-                type="button"
-                onClick={handleCopy}
-                title="Copy URL"
-                aria-label="Copy deployment URL"
-                className="p-1 rounded-[6px] text-[#85858D] hover:text-[#FAFAFA] hover:bg-[#1C1C1C] transition-colors duration-150 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6]"
-              >
-                {copied ? (
-                  <Check className="h-3.5 w-3.5 text-[#4ADE80]" />
-                ) : (
-                  <Copy className="h-3.5 w-3.5" />
-                )}
-              </button>
-              {deployment.duration && (
-                <span className="font-mono text-[12px] text-[#85858D]">
-                  · Built in {deployment.duration}s
-                </span>
-              )}
-            </div>
-          ) : (
-            <p className="font-mono text-[13px] text-[#85858D]">
+          {!isLive && (
+            <p className="font-mono text-[13px] text-[#85858D] pl-12">
               {deployment.status === 'FAILED'
                 ? 'Deployment failed — inspect build logs below'
                 : 'URL will appear once deployment is live'}

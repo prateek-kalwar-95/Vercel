@@ -1,15 +1,18 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
+  Clock,
   Copy,
   ExternalLink,
   Folder,
   GitBranch,
-  Globe,
+  GitCommitHorizontal,
   Loader2,
+  Maximize2,
   Plus,
   XCircle,
 } from 'lucide-react';
+import { useAuth } from '../../context/AuthContext';
 import { Deployment } from '../../store/useStore';
 import { GitHubIcon } from '../ui/GitHubIcon';
 
@@ -37,8 +40,9 @@ export function DeploymentMetadata({
   onCopyUrl,
   onAssignDomain,
 }: DeploymentMetadataProps) {
+  const { user } = useAuth();
   const previewContainerRef = useRef<HTMLDivElement>(null);
-  const [previewScale, setPreviewScale] = useState(0.24);
+  const [previewScale, setPreviewScale] = useState(0.28);
   const [copied, setCopied] = useState(false);
 
   const isLive = deployment.status === 'LIVE' && Boolean(deployment.url);
@@ -47,8 +51,19 @@ export function DeploymentMetadata({
     .replace(/^https?:\/\/github\.com\//, '')
     .replace(/\.git$/, '');
   const repoOwner = shortRepo.split('/')[0] || '';
-  const creatorLabel = deployment.userEmail || repoOwner || 'guest';
+  const creatorLabel = deployment.userEmail || repoOwner || 'Guest';
+  const creatorInitial = creatorLabel.charAt(0).toUpperCase() || 'G';
+  const matchingAvatarUrl =
+    user &&
+    deployment.userEmail &&
+    user.email?.toLowerCase() === deployment.userEmail.toLowerCase() &&
+    typeof user.user_metadata?.avatar_url === 'string'
+      ? user.user_metadata.avatar_url
+      : null;
+
   const displayUrl = deployment.url ? deployment.url.replace(/^https?:\/\//, '') : null;
+  const rootDirDisplay =
+    !deployment.rootDir || deployment.rootDir === '.' ? './' : deployment.rootDir;
 
   useEffect(() => {
     const el = previewContainerRef.current;
@@ -74,44 +89,16 @@ export function DeploymentMetadata({
     setTimeout(() => setCopied(false), 1800);
   };
 
-  const statusLabel = isLive
-    ? 'Ready'
-    : isFailed
-    ? 'Failed'
-    : deployment.status.charAt(0) + deployment.status.slice(1).toLowerCase();
-
   return (
     <section
       aria-label="Deployment summary"
-      className="rounded-[10px] border border-[#292929] bg-[#0A0A0A] overflow-hidden"
+      className="rounded-[12px] border border-[#292929] bg-[#0A0A0A] p-5 sm:p-6"
     >
-      {/* Card top header */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#292929] bg-[#111111]/60 px-5 py-3">
-        <div className="flex items-center gap-2">
-          <span className="text-[13px] font-semibold text-[#FAFAFA]">
-            {isActiveProduction ? 'Production Deployment' : 'Deployment Preview'}
-          </span>
-          <span className="font-mono text-[11px] rounded-[5px] border border-[#292929] bg-[#171717] px-1.5 py-0.5 text-[#A1A1AA]">
-            {deployment.id}
-          </span>
-        </div>
-
-        <div className="flex items-center gap-3 text-[12px] text-[#85858D]">
-          {deployment.duration && (
-            <span className="font-mono">Built in {deployment.duration}s</span>
-          )}
-          {deployment.redeployOf && (
-            <span className="font-mono">Redeploy of {deployment.redeployOf}</span>
-          )}
-        </div>
-      </div>
-
-      {/* Main content grid */}
-      <div className="grid grid-cols-1 lg:grid-cols-[310px_minmax(0,1fr)] gap-5 sm:gap-6 p-5">
-        {/* Live site thumbnail */}
+      <div className="grid grid-cols-1 lg:grid-cols-[360px_minmax(0,1fr)] gap-6 items-stretch">
+        {/* Left: Website Preview Card */}
         <div
           ref={previewContainerRef}
-          className="relative aspect-[16/10] w-full rounded-[8px] border border-[#292929] bg-[#050505] overflow-hidden group"
+          className="relative aspect-[16/10] w-full rounded-[10px] border border-[#292929] bg-[#050505] overflow-hidden group"
         >
           {isLive && deployment.url ? (
             <>
@@ -134,12 +121,12 @@ export function DeploymentMetadata({
                 href={deployment.url}
                 target="_blank"
                 rel="noreferrer"
+                title={`Open ${displayUrl || 'live site'}`}
                 aria-label={`Open ${displayUrl || 'live site'} in new tab`}
-                className="absolute inset-0 z-20 flex items-center justify-center bg-black/0 opacity-0 group-hover:bg-black/45 group-hover:opacity-100 transition-all duration-150"
+                className="absolute inset-0 z-20"
               >
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-[#404040] bg-[#111111]/95 px-3 py-1.5 text-[12px] font-medium text-[#FAFAFA] shadow-lg">
-                  <ExternalLink className="h-3.5 w-3.5" />
-                  <span>Open site</span>
+                <span className="absolute right-3 top-3 inline-flex h-8 w-8 items-center justify-center rounded-full border border-white/15 bg-black/70 text-[#FAFAFA] backdrop-blur-sm transition-all duration-150 group-hover:scale-105 group-hover:border-white/30 group-hover:bg-black/85">
+                  <Maximize2 className="h-3.5 w-3.5" />
                 </span>
               </a>
             </>
@@ -164,125 +151,150 @@ export function DeploymentMetadata({
           )}
         </div>
 
-        {/* Metadata fields */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-4 content-between min-w-0">
-          {/* Deployment URL */}
-          <div className="space-y-1 min-w-0 sm:col-span-2">
-            <div className="text-[12px] font-medium text-[#85858D]">Deployment</div>
-            {isLive && deployment.url && displayUrl ? (
-              <div className="flex items-center gap-2 min-w-0">
-                <a
-                  href={deployment.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="font-mono text-[13px] font-medium text-[#FAFAFA] hover:text-[#A1A1AA] transition-colors truncate"
-                >
-                  {displayUrl}
-                </a>
-                {onCopyUrl && (
-                  <button
-                    type="button"
-                    onClick={handleCopy}
-                    title="Copy deployment URL"
-                    aria-label="Copy deployment URL"
-                    className="p-1 rounded-[5px] text-[#85858D] hover:text-[#FAFAFA] hover:bg-[#171717] transition-colors shrink-0"
+        {/* Right: Structured 3-band Metadata */}
+        <div className="flex flex-col justify-between min-w-0 divide-y divide-[#222222]">
+          {/* Band 1: Domain + Add domain action */}
+          <div className="flex flex-wrap items-start justify-between gap-4 pb-4">
+            <div className="space-y-1 min-w-0">
+              <div className="text-[12px] font-medium text-[#85858D]">
+                {isActiveProduction ? 'Production domain' : 'Deployment domain'}
+              </div>
+              {isLive && deployment.url && displayUrl ? (
+                <div className="flex items-center gap-2 min-w-0">
+                  <a
+                    href={deployment.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="font-mono text-[18px] sm:text-[20px] font-semibold tracking-[-0.015em] text-[#FAFAFA] hover:text-[#D4D4D8] transition-colors truncate"
                   >
-                    {copied ? (
-                      <Check className="h-3.5 w-3.5 text-[#4ADE80]" />
-                    ) : (
-                      <Copy className="h-3.5 w-3.5" />
-                    )}
-                  </button>
-                )}
-              </div>
-            ) : (
-              <div className="font-mono text-[13px] text-[#A1A1AA] truncate">
-                {deployment.id} ({statusLabel})
-              </div>
-            )}
-          </div>
-
-          {/* Domains */}
-          <div className="space-y-1 min-w-0 sm:col-span-2">
-            <div className="flex items-center gap-1.5 text-[12px] font-medium text-[#85858D]">
-              <span>Domains</span>
-              {onAssignDomain && isLive && (
-                <button
-                  type="button"
-                  onClick={onAssignDomain}
-                  title="Assign custom subdomain"
-                  aria-label="Assign custom subdomain"
-                  className="inline-flex h-4 w-4 items-center justify-center rounded-full border border-[#292929] bg-[#171717] text-[#A1A1AA] hover:border-[#404040] hover:text-[#FAFAFA] transition-colors"
-                >
-                  <Plus className="h-2.5 w-2.5" />
-                </button>
+                    {displayUrl}
+                  </a>
+                  {onCopyUrl && (
+                    <button
+                      type="button"
+                      onClick={handleCopy}
+                      title="Copy domain URL"
+                      aria-label="Copy domain URL"
+                      className="p-1.5 rounded-[6px] text-[#85858D] hover:text-[#FAFAFA] hover:bg-[#171717] transition-colors shrink-0"
+                    >
+                      {copied ? (
+                        <Check className="h-3.5 w-3.5 text-[#4ADE80]" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5" />
+                      )}
+                    </button>
+                  )}
+                  <a
+                    href={deployment.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    title="Open live site"
+                    aria-label="Open live site"
+                    className="p-1.5 rounded-[6px] text-[#85858D] hover:text-[#FAFAFA] hover:bg-[#171717] transition-colors shrink-0"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                  </a>
+                </div>
+              ) : (
+                <div className="font-mono text-[16px] font-medium text-[#A1A1AA] truncate">
+                  {deployment.id} ·{' '}
+                  {isFailed
+                    ? 'Failed'
+                    : deployment.status.charAt(0) + deployment.status.slice(1).toLowerCase()}
+                </div>
               )}
             </div>
-            {isLive && deployment.url && displayUrl ? (
-              <a
-                href={deployment.url}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1.5 font-mono text-[13px] font-medium text-[#FAFAFA] hover:text-[#A1A1AA] transition-colors max-w-full"
+
+            {onAssignDomain && isLive && (
+              <button
+                type="button"
+                onClick={onAssignDomain}
+                className="inline-flex h-8 items-center gap-1.5 rounded-[8px] border border-[#292929] bg-[#111111] px-3 text-[12px] font-medium text-[#FAFAFA] hover:border-[#404040] hover:bg-[#171717] transition-colors shrink-0"
               >
-                <Globe className="h-3.5 w-3.5 text-[#85858D] shrink-0" />
-                <span className="truncate">{displayUrl}</span>
-                <ExternalLink className="h-3 w-3 text-[#85858D] shrink-0" />
-              </a>
-            ) : (
-              <span className="text-[13px] text-[#85858D]">
-                Assigned once live
-              </span>
+                <Plus className="h-3.5 w-3.5" />
+                <span>Add domain</span>
+              </button>
             )}
           </div>
 
-          {/* Status */}
-          <div className="space-y-1 min-w-0">
-            <div className="text-[12px] font-medium text-[#85858D]">Status</div>
-            <div className="flex items-center gap-2 text-[13px] font-medium text-[#FAFAFA]">
-              <span
-                className={`h-2 w-2 rounded-full shrink-0 ${
-                  isLive
-                    ? 'bg-[#4ADE80]'
-                    : isFailed
-                    ? 'bg-[#F87171]'
-                    : 'bg-[#FBBF24] animate-pulse'
-                }`}
-              />
-              <span>{statusLabel}</span>
-            </div>
-          </div>
-
-          {/* Created */}
-          <div className="space-y-1 min-w-0">
-            <div className="text-[12px] font-medium text-[#85858D]">Created</div>
-            <div className="text-[13px] text-[#FAFAFA] truncate">
-              {formatCreatedAt(deployment.createdAt)}{' '}
-              <span className="text-[#85858D]">by {creatorLabel}</span>
-            </div>
-          </div>
-
-          {/* Source */}
-          <div className="space-y-1 min-w-0 sm:col-span-2">
-            <div className="text-[12px] font-medium text-[#85858D]">Source</div>
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px] text-[#FAFAFA]">
+          {/* Band 2: Repository & Source */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 py-4">
+            <div className="space-y-1.5 min-w-0">
+              <div className="text-[12px] font-medium text-[#85858D]">Repository</div>
               <a
                 href={deployment.repoUrl}
                 target="_blank"
                 rel="noreferrer"
-                className="inline-flex items-center gap-1.5 hover:text-[#A1A1AA] transition-colors min-w-0 max-w-full"
+                className="inline-flex items-center gap-2 text-[13px] font-medium text-[#FAFAFA] hover:text-[#A1A1AA] transition-colors max-w-full"
               >
-                <GitHubIcon size={14} className="text-[#A1A1AA] shrink-0" />
+                <GitHubIcon size={15} className="text-[#FAFAFA] shrink-0" />
                 <span className="truncate">{shortRepo}</span>
               </a>
-              <span className="inline-flex items-center gap-1.5 font-mono text-[12px] text-[#A1A1AA]">
-                <GitBranch className="h-3.5 w-3.5 text-[#85858D]" />
-                <span>{deployment.branch || 'main'}</span>
-              </span>
-              <span className="inline-flex items-center gap-1.5 font-mono text-[12px] text-[#A1A1AA]">
-                <Folder className="h-3.5 w-3.5 text-[#85858D]" />
-                <span>{deployment.rootDir || '.'}</span>
-              </span>
+            </div>
+
+            <div className="space-y-1.5 min-w-0 sm:border-l sm:border-[#222222] sm:pl-5">
+              <div className="text-[12px] font-medium text-[#85858D]">Source</div>
+              <div className="flex flex-wrap items-center gap-2 text-[13px] text-[#FAFAFA]">
+                <span className="inline-flex items-center gap-1.5 rounded-[6px] border border-[#292929] bg-[#141414] px-2 py-0.5 font-mono text-[12px] text-[#FAFAFA]">
+                  <GitBranch className="h-3 w-3 text-[#85858D]" />
+                  <span>{deployment.branch || 'main'}</span>
+                </span>
+                <span className="inline-flex items-center gap-1 font-mono text-[12px] text-[#A1A1AA]">
+                  <GitCommitHorizontal className="h-3.5 w-3.5 text-[#85858D]" />
+                  <span>{deployment.id}</span>
+                </span>
+                {deployment.redeployOf && (
+                  <span className="font-mono text-[11px] text-[#85858D]">
+                    (redeploy of {deployment.redeployOf})
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Band 3: Created, Build time, Root directory */}
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 pt-4">
+            <div className="space-y-1.5 min-w-0 col-span-2 sm:col-span-1">
+              <div className="text-[12px] font-medium text-[#85858D]">Created</div>
+              <div className="text-[14px] font-medium text-[#FAFAFA] truncate">
+                {formatCreatedAt(deployment.createdAt)}
+              </div>
+              <div className="flex items-center gap-2 min-w-0 pt-0.5">
+                {matchingAvatarUrl ? (
+                  <img
+                    src={matchingAvatarUrl}
+                    alt={creatorLabel}
+                    className="h-4 w-4 rounded-full object-cover border border-[#292929] shrink-0"
+                  />
+                ) : (
+                  <span className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-[#222222] text-[10px] font-semibold text-[#FAFAFA] shrink-0">
+                    {creatorInitial}
+                  </span>
+                )}
+                <span className="text-[12px] text-[#85858D] truncate">{creatorLabel}</span>
+              </div>
+            </div>
+
+            <div className="space-y-1.5 min-w-0">
+              <div className="text-[12px] font-medium text-[#85858D]">Build time</div>
+              <div className="inline-flex items-center gap-1.5 text-[14px] font-medium text-[#FAFAFA] tabular-nums">
+                <Clock className="h-3.5 w-3.5 text-[#85858D] shrink-0" />
+                <span>
+                  {deployment.duration
+                    ? `${deployment.duration}s`
+                    : isFailed
+                    ? 'Failed'
+                    : 'Building...'}
+                </span>
+              </div>
+            </div>
+
+            <div className="space-y-1.5 min-w-0">
+              <div className="text-[12px] font-medium text-[#85858D]">Root directory</div>
+              <div className="inline-flex items-center gap-1.5 font-mono text-[14px] font-medium text-[#FAFAFA] max-w-full">
+                <Folder className="h-3.5 w-3.5 text-[#85858D] shrink-0" />
+                <span className="truncate">{rootDirDisplay}</span>
+              </div>
             </div>
           </div>
         </div>

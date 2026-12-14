@@ -109,10 +109,14 @@ export function BuildLogViewer({
   logsLoading = false,
 }: BuildLogViewerProps) {
   const [searchQuery, setSearchQuery] = useState('');
-  const [isOpen, setIsOpen] = useState(true);
+  const [isOpen, setIsOpen] = useState(() => !isTerminal);
   const [isExpanded, setIsExpanded] = useState(false);
   const [showLineNumbers, setShowLineNumbers] = useState(false);
   const [autoScrollPaused, setAutoScrollPaused] = useState(false);
+
+  useEffect(() => {
+    setIsOpen(!isTerminal);
+  }, [deploymentId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const isNearBottomRef = useRef(true);
