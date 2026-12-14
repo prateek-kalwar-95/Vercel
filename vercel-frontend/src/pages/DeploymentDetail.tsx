@@ -13,7 +13,6 @@ import { AssignDomainModal } from '../components/AssignDomainModal';
 import { EmptyState } from '../components/EmptyState';
 import { DeploymentHeader } from '../components/deployment/DeploymentHeader';
 import { DeploymentMetadata } from '../components/deployment/DeploymentMetadata';
-import { DeploymentTimeline } from '../components/deployment/DeploymentTimeline';
 import { EnvironmentVariablesPanel } from '../components/deployment/EnvironmentVariablesPanel';
 import { BuildLogViewer } from '../components/deployment/BuildLogViewer';
 import { Skeleton } from '../components/SkeletonLoader';
@@ -110,16 +109,12 @@ export function DeploymentDetail() {
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const [assignDomainOpen, setAssignDomainOpen] = useState(false);
-  const [lastActiveStatus, setLastActiveStatus] = useState<DeploymentStatus | null>(null);
   const [logsResolved, setLogsResolved] = useState(false);
   const isTerminalRef = useRef(false);
 
   useEffect(() => {
     isTerminalRef.current =
       deployment?.status === 'LIVE' || deployment?.status === 'FAILED';
-    if (deployment?.status && deployment.status !== 'FAILED') {
-      setLastActiveStatus(deployment.status);
-    }
   }, [deployment?.status]);
 
   // Connect to SSE stream for real-time logs and status updates
@@ -155,10 +150,6 @@ export function DeploymentDetail() {
           const aliasKey = data.aliasId || id;
           const deployUrl =
             uiStatus === 'LIVE' ? data.url || getDeploymentUrl(aliasKey) : undefined;
-
-          if (uiStatus !== 'FAILED') {
-            setLastActiveStatus(uiStatus);
-          }
 
           updateStatus(id, uiStatus, undefined, deployUrl, {
             aliasId: aliasKey,
@@ -204,10 +195,6 @@ export function DeploymentDetail() {
           const aliasKey = data.aliasId || id;
           const deployUrl =
             uiStatus === 'LIVE' ? data.url || getDeploymentUrl(aliasKey) : undefined;
-
-          if (uiStatus !== 'FAILED') {
-            setLastActiveStatus(uiStatus);
-          }
 
           updateStatus(id, uiStatus, undefined, deployUrl, {
             aliasId: aliasKey,
@@ -351,11 +338,8 @@ export function DeploymentDetail() {
             <Skeleton className="h-9 w-24" />
           </div>
         </div>
-        <Skeleton className="h-16 w-full" />
-        <div className="grid grid-cols-1 lg:grid-cols-4 gap-8">
-          <Skeleton className="h-64 w-full" />
-          <Skeleton className="h-96 lg:col-span-3 w-full" />
-        </div>
+        <Skeleton className="h-44 w-full" />
+        <Skeleton className="h-64 w-full" />
       </div>
     );
   }
@@ -427,31 +411,14 @@ export function DeploymentDetail() {
         </div>
       )}
 
-      {showExpiredLogsView ? (
-        <DeploymentTimeline
-          status={deployment.status}
-          logs={deployment.logs}
-          lastActiveStatus={lastActiveStatus}
-          orientation="horizontal"
-          logsExpired
-        />
-      ) : (
-        /* Two-column main content: ~25% timeline / ~75% build logs */
-        <div className="grid grid-cols-1 lg:grid-cols-[minmax(220px,1fr)_minmax(0,3fr)] gap-8 pt-1 items-start">
-          <DeploymentTimeline
-            status={deployment.status}
-            logs={deployment.logs}
-            lastActiveStatus={lastActiveStatus}
-          />
-
-          <BuildLogViewer
-            deploymentId={deployment.id}
-            logs={deployment.logs}
-            isStreaming={isStreaming}
-            isTerminal={isTerminal}
-          />
-        </div>
-      )}
+      <BuildLogViewer
+        deploymentId={deployment.id}
+        logs={deployment.logs}
+        isStreaming={isStreaming}
+        isTerminal={isTerminal}
+        logsExpired={showExpiredLogsView}
+        logsLoading={isTerminal && !logsResolved && deployment.logs.length === 0}
+      />
 
       <EnvironmentVariablesPanel
         deploymentId={deployment.id}

@@ -1,7 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
+  ChevronDown,
+  ChevronRight,
+  Clock,
   Download,
+  Loader2,
   Maximize2,
   Minimize2,
   Search,
@@ -15,6 +19,8 @@ interface BuildLogViewerProps {
   logs: string[];
   isStreaming: boolean;
   isTerminal: boolean;
+  logsExpired?: boolean;
+  logsLoading?: boolean;
 }
 
 interface ParsedLine {
@@ -99,8 +105,11 @@ export function BuildLogViewer({
   logs,
   isStreaming,
   isTerminal,
+  logsExpired = false,
+  logsLoading = false,
 }: BuildLogViewerProps) {
   const [searchQuery, setSearchQuery] = useState('');
+  const [isOpen, setIsOpen] = useState(true);
   const [isExpanded, setIsExpanded] = useState(false);
   const [showLineNumbers, setShowLineNumbers] = useState(false);
   const [autoScrollPaused, setAutoScrollPaused] = useState(false);
@@ -171,6 +180,47 @@ export function BuildLogViewer({
     URL.revokeObjectURL(url);
   };
 
+  if (logsExpired && logs.length === 0) {
+    return (
+      <section
+        aria-label="Build logs"
+        className="flex flex-wrap items-center gap-3 rounded-[10px] border border-[#292929] bg-[#0A0A0A] px-5 py-3.5"
+      >
+        <div className="inline-flex items-center gap-2 text-[14px] font-semibold tracking-[-0.01em] text-[#FAFAFA]">
+          <Terminal className="h-4 w-4 text-[#85858D]" aria-hidden="true" />
+          <span>Build logs</span>
+        </div>
+        <span className="h-3.5 w-px bg-[#292929]" aria-hidden="true" />
+        <div
+          title="Build logs are retained in Redis for 24 hours after deployment"
+          className="inline-flex items-center gap-1.5 text-[12px] text-[#85858D]"
+        >
+          <Clock className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>Logs expired</span>
+        </div>
+      </section>
+    );
+  }
+
+  if (logsLoading && isTerminal && logs.length === 0) {
+    return (
+      <section
+        aria-label="Build logs"
+        className="flex flex-wrap items-center gap-3 rounded-[10px] border border-[#292929] bg-[#0A0A0A] px-5 py-3.5"
+      >
+        <div className="inline-flex items-center gap-2 text-[14px] font-semibold tracking-[-0.01em] text-[#FAFAFA]">
+          <Terminal className="h-4 w-4 text-[#85858D]" aria-hidden="true" />
+          <span>Build logs</span>
+        </div>
+        <span className="h-3.5 w-px bg-[#292929]" aria-hidden="true" />
+        <div className="inline-flex items-center gap-1.5 text-[12px] text-[#85858D]">
+          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+          <span>Checking logs...</span>
+        </div>
+      </section>
+    );
+  }
+
   const containerClasses = isExpanded
     ? 'fixed inset-3 sm:inset-6 z-50 flex flex-col rounded-[10px] border border-[#292929] bg-[#0A0A0A] shadow-2xl overflow-hidden'
     : 'relative flex flex-col rounded-[10px] border border-[#292929] bg-[#0A0A0A] overflow-hidden';
@@ -187,8 +237,26 @@ export function BuildLogViewer({
 
       <div className={containerClasses}>
         {/* Terminal Header */}
-        <div className="flex flex-wrap items-center justify-between gap-2.5 px-4 py-2.5 border-b border-[#292929] bg-[#111111]">
-          <div className="flex items-center gap-2.5">
+        <div
+          className={cn(
+            'flex flex-wrap items-center justify-between gap-2.5 px-4 py-2.5 bg-[#111111]',
+            (isOpen || isExpanded) && 'border-b border-[#292929]'
+          )}
+        >
+          <button
+            type="button"
+            onClick={() => {
+              if (!isExpanded) setIsOpen((prev) => !prev);
+            }}
+            aria-expanded={isOpen || isExpanded}
+            className="flex items-center gap-2 text-left rounded-[6px] py-0.5 pr-2 text-[#FAFAFA] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3B82F6]"
+          >
+            {!isExpanded &&
+              (isOpen ? (
+                <ChevronDown className="h-4 w-4 text-[#85858D]" aria-hidden="true" />
+              ) : (
+                <ChevronRight className="h-4 w-4 text-[#85858D]" aria-hidden="true" />
+              ))}
             <Terminal className="h-4 w-4 text-[#A1A1AA]" aria-hidden="true" />
             <h2 className="text-[14px] font-semibold tracking-[-0.01em] text-[#FAFAFA]">
               Build logs
@@ -199,9 +267,15 @@ export function BuildLogViewer({
                 Live
               </span>
             )}
-          </div>
+            {logs.length > 0 && !isStreaming && (
+              <span className="font-mono text-[11px] rounded-[5px] border border-[#292929] bg-[#171717] px-1.5 py-0.5 text-[#85858D] tabular-nums">
+                {logs.length} lines
+              </span>
+            )}
+          </button>
 
-          <div className="flex items-center gap-2 flex-1 sm:flex-initial justify-end">
+          {(isOpen || isExpanded) && (
+            <div className="flex items-center gap-2 flex-1 sm:flex-initial justify-end">
             {/* Search within logs */}
             <div className="relative flex-1 sm:w-56 max-w-xs">
               <Search
@@ -273,10 +347,12 @@ export function BuildLogViewer({
                 <Maximize2 className="h-3.5 w-3.5" />
               )}
             </button>
-          </div>
+            </div>
+          )}
         </div>
 
         {/* Terminal Body */}
+        {(isOpen || isExpanded) && (
         <div className="relative flex-1 min-h-0">
           <div
             ref={scrollRef}
@@ -359,6 +435,7 @@ export function BuildLogViewer({
             </button>
           )}
         </div>
+        )}
       </div>
     </>
   );
