@@ -189,7 +189,7 @@ class AliasConflictError extends Error {
     constructor(subdomain: string, reason?: string) {
         super(
             reason ||
-                `"${subdomain}.${deployBaseDomain}" is already taken by another user. Please choose a different subdomain.`
+                `"${subdomain}.${deployBaseDomain}" is already taken. Please choose a different subdomain.`
         );
         this.name = "AliasConflictError";
     }
@@ -247,14 +247,7 @@ async function assertAliasAvailable(
             const sameDir =
                 normalizeDirKey(targetMeta.rootDir) === normalizeDirKey(options.rootDir);
             if (!sameRepo || !sameDir) {
-                const otherName =
-                    targetMeta.repoUrl
-                        ?.replace(/^https?:\/\/github\.com\//i, "")
-                        .replace(/\.git$/i, "") || existingTargetId;
-                throw new AliasConflictError(
-                    aliasId,
-                    `"${aliasId}.${deployBaseDomain}" is already in use by project "${otherName}". Choose a different subdomain.`
-                );
+                throw new AliasConflictError(aliasId);
             }
         }
         return;
