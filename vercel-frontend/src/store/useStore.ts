@@ -65,6 +65,7 @@ interface AppState {
   setLogs: (id: string, logs: string[]) => void;
   setDeploymentUrl: (id: string, url: string) => void;
   deleteDeployment: (id: string) => void;
+  deleteDeployments: (ids: string[]) => void;
 }
 
 export const useStore = create<AppState>()(
@@ -176,6 +177,20 @@ export const useStore = create<AppState>()(
           }
           return {
             deployments: state.deployments.filter((d) => d.id !== id),
+            activeByAlias: nextActive,
+          };
+        }),
+      deleteDeployments: (ids) =>
+        set((state) => {
+          const idSet = new Set(ids);
+          const nextActive: Record<string, string> = {};
+          for (const [alias, activeId] of Object.entries(state.activeByAlias)) {
+            if (!idSet.has(activeId)) {
+              nextActive[alias] = activeId;
+            }
+          }
+          return {
+            deployments: state.deployments.filter((d) => !idSet.has(d.id)),
             activeByAlias: nextActive,
           };
         }),

@@ -1815,12 +1815,76 @@ app.delete("/deployments/:id", async (req, res) => {
             return;
         }
 
-        const { deletedObjects, clearedAlias } = await purgeDeployment(id);
+        const scope =
+            typeof req.query.scope === "string" ? req.query.scope.trim().toLowerCase() : "";
+        const idsToPurge = new Set<string>([id]);
+
+        if (scope === "project") {
+            const normalizeRepo = (raw?: string | null) =>
+                (raw || "").replace(/\.git$/i, "").trim().toLowerCase();
+            const normalizeDir = (raw?: string | null) => (raw || "").trim().toLowerCase();
+
+            const targetRepo = normalizeRepo(meta.repoUrl);
+            const targetDir = normalizeDir(meta.rootDir);
+
+            if (meta.userId && targetRepo) {
+                const { deployments } = await fetchUserDeployments(meta.userId);
+                for (const row of deployments as Array<Record<string, unknown>>) {
+                    const rowId = typeof row.id === "string" ? row.id : "";
+                    const rowRepo = normalizeRepo(
+                        typeof row.repo_url === "string" ? row.repo_url : ""
+                    );
+                    const rowDir = normalizeDir(
+                        typeof row.root_dir === "string" ? row.root_dir : ""
+                    );
+                    if (rowId && rowRepo === targetRepo && rowDir === targetDir) {
+                        idsToPurge.add(rowId);
+                    }
+                }
+            }
+
+            // Also verify any client-supplied related build IDs (covers unauthenticated guest builds)
+            const rawRelated =
+                typeof req.query.relatedIds === "string" ? req.query.relatedIds : "";
+            const candidateIds = rawRelated
+                .split(",")
+                .map((v) => v.trim())
+                .filter((v) => v && v !== id)
+                .slice(0, 50);
+
+            for (const candidateId of candidateIds) {
+                if (idsToPurge.has(candidateId)) continue;
+                const candidateMeta = await getDeploymentMetaWithFallback(candidateId);
+                if (!candidateMeta.status) continue;
+                const sameOwner = (candidateMeta.userId || "") === (meta.userId || "");
+                const sameRepo = targetRepo
+                    ? normalizeRepo(candidateMeta.repoUrl) === targetRepo
+                    : false;
+                const sameDir = normalizeDir(candidateMeta.rootDir) === targetDir;
+                if (sameOwner && sameRepo && sameDir) {
+                    idsToPurge.add(candidateId);
+                }
+            }
+        }
+
+        let totalDeletedObjects = 0;
+        let clearedAlias: string | null = null;
+        const deletedIds: string[] = [];
+
+        for (const targetId of idsToPurge) {
+            const result = await purgeDeployment(targetId);
+            totalDeletedObjects += result.deletedObjects;
+            if (result.clearedAlias) {
+                clearedAlias = result.clearedAlias;
+            }
+            deletedIds.push(targetId);
+        }
 
         res.json({
             deleted: true,
             id,
-            deletedObjects,
+            deletedIds,
+            deletedObjects: totalDeletedObjects,
             clearedAlias,
         });
     } catch (error) {

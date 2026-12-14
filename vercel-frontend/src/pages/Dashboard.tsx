@@ -7,7 +7,12 @@ import { Deployment, DeploymentStatus, useStore } from '../store/useStore';
 import { useToast } from '../store/useToast';
 import { API_BASE, getDeploymentUrl } from '../lib/config';
 import { getAuthHeaders } from '../lib/supabase';
-import { deleteDeploymentRemote, promoteDeployment, triggerRedeploy } from '../lib/deploymentApi';
+import {
+  deleteDeploymentRemote,
+  getProjectGroupKey,
+  promoteDeployment,
+  triggerRedeploy,
+} from '../lib/deploymentApi';
 import { Button } from '../components/ui/Button';
 import { ConfirmationDialog } from '../components/ui/ConfirmationDialog';
 import { SearchInput } from '../components/SearchInput';
@@ -47,7 +52,7 @@ export function Dashboard({ initialImportOpen = false }: { initialImportOpen?: b
   const hasHydrated = useStore((state) => state.hasHydrated);
   const addDeployment = useStore((state) => state.addDeployment);
   const setAliasActive = useStore((state) => state.setAliasActive);
-  const deleteDeployment = useStore((state) => state.deleteDeployment);
+  const deleteDeployments = useStore((state) => state.deleteDeployments);
   const showToast = useToast((state) => state.showToast);
 
   const navigate = useNavigate();
@@ -256,14 +261,30 @@ export function Dashboard({ initialImportOpen = false }: { initialImportOpen?: b
     }
   };
 
+  const deleteProjectBuilds = useMemo(() => {
+    if (!deleteTarget) return [];
+    const targetKey = getProjectGroupKey(deleteTarget);
+    return deployments.filter((d) => getProjectGroupKey(d) === targetKey);
+  }, [deleteTarget, deployments]);
+
   const handleConfirmDelete = async () => {
     if (!deleteTarget || isDeleting) return;
     setIsDeleting(true);
     try {
-      const result = await deleteDeploymentRemote(deleteTarget.id);
-      deleteDeployment(deleteTarget.id);
+      const relatedIds = deleteProjectBuilds.map((b) => b.id);
+      const result = await deleteDeploymentRemote(deleteTarget.id, {
+        scope: 'project',
+        relatedIds,
+      });
+      const removedIds =
+        result.deletedIds && result.deletedIds.length > 0
+          ? result.deletedIds
+          : relatedIds.length > 0
+          ? relatedIds
+          : [deleteTarget.id];
+      deleteDeployments(removedIds);
       showToast(
-        `Deleted ${deleteTarget.id} (${result.deletedObjects} files removed)`,
+        `Deleted ${deleteTarget.repoName} (${removedIds.length} build${removedIds.length === 1 ? '' : 's'}, ${result.deletedObjects} R2 files removed)`,
         'info'
       );
       setDeleteTarget(null);
@@ -495,10 +516,12 @@ export function Dashboard({ initialImportOpen = false }: { initialImportOpen?: b
       {/* Delete Confirmation Dialog */}
       <ConfirmationDialog
         open={Boolean(deleteTarget)}
-        title="Delete deployment"
+        title={deleteProjectBuilds.length > 1 ? 'Delete project & all builds' : 'Delete deployment'}
         description={
           deleteTarget
-            ? `Are you sure you want to permanently delete "${deleteTarget.repoName}" (${deleteTarget.id})? This will remove its files from R2 storage and take down its snapshot URL.`
+            ? deleteProjectBuilds.length > 1
+              ? `Are you sure you want to permanently delete "${deleteTarget.repoName}" and all ${deleteProjectBuilds.length} builds (${deleteProjectBuilds.map((b) => b.id).join(', ')})? This will remove every previous build, all stored R2 files, environment variables, and live URLs.`
+              : `Are you sure you want to permanently delete "${deleteTarget.repoName}" (${deleteTarget.id})? This will remove its files from R2 storage and take down its live URL.`
             : ''
         }
         confirmLabel={isDeleting ? 'Deleting...' : 'Delete'}

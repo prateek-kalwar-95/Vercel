@@ -1,18 +1,25 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { AlertCircle, FolderGit2 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useAppNavigation } from '../context/NavigationContext';
-import { DeploymentStatus, useStore } from '../store/useStore';
+import { Deployment, DeploymentStatus, useStore } from '../store/useStore';
 import { useToast } from '../store/useToast';
 import { API_BASE, getDeploymentUrl } from '../lib/config';
 import { getAccessToken } from '../lib/supabase';
-import { deleteDeploymentRemote, promoteDeployment, triggerRedeploy } from '../lib/deploymentApi';
+import {
+  deleteDeploymentRemote,
+  getProjectGroupKey,
+  promoteDeployment,
+  resolveProjectSummary,
+  triggerRedeploy,
+} from '../lib/deploymentApi';
 import { ConfirmationDialog } from '../components/ui/ConfirmationDialog';
 import { AssignDomainModal } from '../components/AssignDomainModal';
 import { EmptyState } from '../components/EmptyState';
 import { DeploymentHeader } from '../components/deployment/DeploymentHeader';
 import { DeploymentMetadata } from '../components/deployment/DeploymentMetadata';
+import { BuildHistoryPanel } from '../components/deployment/BuildHistoryPanel';
 import { EnvironmentVariablesPanel } from '../components/deployment/EnvironmentVariablesPanel';
 import { BuildLogViewer } from '../components/deployment/BuildLogViewer';
 import { Skeleton } from '../components/SkeletonLoader';
@@ -105,13 +112,17 @@ export function DeploymentDetail() {
   const setLogs = useStore((state) => state.setLogs);
   const addDeployment = useStore((state) => state.addDeployment);
   const deleteDeployment = useStore((state) => state.deleteDeployment);
+  const deleteDeployments = useStore((state) => state.deleteDeployments);
   const showToast = useToast((state) => state.showToast);
 
   const [isRedeploying, setIsRedeploying] = useState(false);
-  const [isUpdatingAlias, setIsUpdatingAlias] = useState(false);
+  const [updatingAliasId, setUpdatingAliasId] = useState<string | null>(null);
   const [isStreaming, setIsStreaming] = useState(false);
   const [streamError, setStreamError] = useState<string | null>(null);
-  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [deleteDialogState, setDeleteDialogState] = useState<{
+    mode: 'project' | 'build';
+    target: Deployment;
+  } | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [assignDomainOpen, setAssignDomainOpen] = useState(false);
   const [logsResolved, setLogsResolved] = useState(false);
@@ -290,44 +301,90 @@ export function DeploymentDetail() {
     }
   };
 
-  const handlePromoteOrRollback = async (mode: 'rollback' | 'promote') => {
-    if (!deployment) return;
+  const projectBuilds = useMemo(() => {
+    if (!deployment) return [];
+    const targetKey = getProjectGroupKey(deployment);
+    return deployments
+      .filter((d) => getProjectGroupKey(d) === targetKey)
+      .sort(
+        (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      );
+  }, [deployment, deployments]);
+
+  const handlePromoteOrRollback = async (
+    targetDeployment: Deployment,
+    mode: 'rollback' | 'promote',
+    explicitAliasId?: string
+  ) => {
     if (!user) {
       showToast('Sign in to unlock Instant Rollback and Promote', 'info');
       openAuthModal('signin');
       return;
     }
-    setIsUpdatingAlias(true);
+    setUpdatingAliasId(targetDeployment.id);
     try {
-      const aliasKey = deployment.aliasId || deployment.id;
-      const result = await promoteDeployment(deployment.id, aliasKey);
+      const aliasKey =
+        explicitAliasId || targetDeployment.aliasId || targetDeployment.id;
+      const result = await promoteDeployment(targetDeployment.id, aliasKey);
       setAliasActive(result.aliasId, result.activeDeploymentId);
-      updateDeploymentMeta(deployment.id, {
+      updateDeploymentMeta(targetDeployment.id, {
         aliasId: result.aliasId,
         url: result.url,
       });
       showToast(
         mode === 'rollback'
-          ? `Rolled back ${result.aliasId} to ${deployment.id}`
-          : `Promoted ${deployment.id} to Production`,
+          ? `Rolled back ${result.aliasId} to ${targetDeployment.id}`
+          : `Promoted ${targetDeployment.id} to Production`,
         'success'
       );
     } catch (err: any) {
       showToast(err.message || 'Failed to update active deployment', 'error');
     } finally {
-      setIsUpdatingAlias(false);
+      setUpdatingAliasId(null);
     }
   };
 
   const handleConfirmDelete = async () => {
-    if (!id || isDeleting) return;
+    if (!deleteDialogState || isDeleting) return;
+    const { mode, target } = deleteDialogState;
     setIsDeleting(true);
     try {
-      const result = await deleteDeploymentRemote(id);
-      deleteDeployment(id);
-      showToast(`Deleted ${id} (${result.deletedObjects} files removed)`, 'info');
-      setConfirmDeleteOpen(false);
-      goToDashboard();
+      if (mode === 'project') {
+        const relatedIds = projectBuilds.map((b) => b.id);
+        const result = await deleteDeploymentRemote(target.id, {
+          scope: 'project',
+          relatedIds,
+        });
+        const removedIds =
+          result.deletedIds && result.deletedIds.length > 0
+            ? result.deletedIds
+            : relatedIds.length > 0
+            ? relatedIds
+            : [target.id];
+        deleteDeployments(removedIds);
+        showToast(
+          `Deleted ${target.repoName} (${removedIds.length} build${removedIds.length === 1 ? '' : 's'}, ${result.deletedObjects} R2 files removed)`,
+          'info'
+        );
+        setDeleteDialogState(null);
+        goToDashboard();
+      } else {
+        const result = await deleteDeploymentRemote(target.id);
+        const remaining = projectBuilds.filter((b) => b.id !== target.id);
+        deleteDeployment(target.id);
+        showToast(
+          `Deleted build ${target.id} (${result.deletedObjects} R2 files removed)`,
+          'info'
+        );
+        setDeleteDialogState(null);
+        if (target.id === id) {
+          if (remaining.length > 0) {
+            navigate(`/deployments/${remaining[0].id}`, { replace: true });
+          } else {
+            goToDashboard();
+          }
+        }
+      }
     } catch (err: any) {
       showToast(err.message || 'Failed to delete deployment', 'error');
     } finally {
@@ -370,8 +427,12 @@ export function DeploymentDetail() {
   const isTerminal = deployment.status === 'LIVE' || deployment.status === 'FAILED';
   const showExpiredLogsView =
     isTerminal && !isStreaming && logsResolved && deployment.logs.length === 0;
-  const aliasKey = deployment.aliasId || deployment.id;
-  const activeId = activeByAlias[aliasKey] || aliasKey;
+  const projectSummary =
+    projectBuilds.length > 0
+      ? resolveProjectSummary(projectBuilds, projectBuilds, activeByAlias)
+      : null;
+  const aliasKey = projectSummary?.primaryAliasId || deployment.aliasId || deployment.id;
+  const activeId = projectSummary?.activeBuildId || activeByAlias[aliasKey] || aliasKey;
   const isActiveProduction =
     deployment.status === 'LIVE' && activeId === deployment.id;
   const activeDeployment = deployments.find((d) => d.id === activeId);
@@ -397,12 +458,14 @@ export function DeploymentDetail() {
         isActiveProduction={isActiveProduction}
         isOlderThanActive={isOlderThanActive}
         isRedeploying={isRedeploying}
-        isUpdatingAlias={isUpdatingAlias}
+        isUpdatingAlias={updatingAliasId === deployment.id}
         onCopyUrl={(url) => void handleCopyUrl(url)}
         onRedeploy={() => void handleRedeploy()}
-        onPromote={(mode) => void handlePromoteOrRollback(mode)}
+        onPromote={(mode) => void handlePromoteOrRollback(deployment, mode, aliasKey)}
         onAssignDomain={handleOpenAssignDomain}
-        onRequestDelete={() => setConfirmDeleteOpen(true)}
+        onRequestDelete={() =>
+          setDeleteDialogState({ mode: 'project', target: deployment })
+        }
       />
 
       <DeploymentMetadata
@@ -431,6 +494,21 @@ export function DeploymentDetail() {
         logsLoading={isTerminal && !logsResolved && deployment.logs.length === 0}
       />
 
+      <BuildHistoryPanel
+        builds={projectBuilds}
+        currentDeploymentId={deployment.id}
+        primaryAliasId={aliasKey}
+        activeBuildId={activeId}
+        updatingAliasId={updatingAliasId}
+        onSelectBuild={(targetId) => navigate(`/deployments/${targetId}`)}
+        onPromote={(targetBuild, mode, targetAlias) =>
+          void handlePromoteOrRollback(targetBuild, mode, targetAlias)
+        }
+        onRequestDeleteBuild={(targetBuild) =>
+          setDeleteDialogState({ mode: 'build', target: targetBuild })
+        }
+      />
+
       <EnvironmentVariablesPanel
         deploymentId={deployment.id}
         onRedeploy={() => void handleRedeploy()}
@@ -443,13 +521,25 @@ export function DeploymentDetail() {
       />
 
       <ConfirmationDialog
-        open={confirmDeleteOpen}
-        title="Delete deployment"
-        description={`Are you sure you want to permanently delete "${deployment.repoName}" (${deployment.id})? This will remove its files from R2 storage and take down its snapshot URL.`}
+        open={Boolean(deleteDialogState)}
+        title={
+          deleteDialogState?.mode === 'project' && projectBuilds.length > 1
+            ? 'Delete project & all builds'
+            : deleteDialogState?.mode === 'build'
+            ? 'Delete build'
+            : 'Delete deployment'
+        }
+        description={
+          deleteDialogState
+            ? deleteDialogState.mode === 'project' && projectBuilds.length > 1
+              ? `Are you sure you want to permanently delete "${deleteDialogState.target.repoName}" and all ${projectBuilds.length} builds (${projectBuilds.map((b) => b.id).join(', ')})? This will remove every previous build, all stored R2 files, environment variables, and live URLs.`
+              : `Are you sure you want to permanently delete build "${deleteDialogState.target.id}" of "${deleteDialogState.target.repoName}"? This will remove its files from R2 storage.`
+            : ''
+        }
         confirmLabel={isDeleting ? 'Deleting...' : 'Delete'}
         isLoading={isDeleting}
         onConfirm={() => void handleConfirmDelete()}
-        onCancel={() => setConfirmDeleteOpen(false)}
+        onCancel={() => setDeleteDialogState(null)}
       />
     </div>
   );

@@ -231,24 +231,82 @@ export async function assignDeploymentDomain(
 export interface DeleteDeploymentResult {
   deleted: boolean;
   id: string;
+  deletedIds?: string[];
   deletedObjects: number;
   clearedAlias: string | null;
 }
 
+export interface DeleteDeploymentOptions {
+  scope?: 'build' | 'project';
+  relatedIds?: string[];
+}
+
 export async function deleteDeploymentRemote(
-  id: string
+  id: string,
+  options: DeleteDeploymentOptions = {}
 ): Promise<DeleteDeploymentResult> {
   const authHeaders = await getAuthHeaders();
-  const res = await fetch(`${API_BASE}/deployments/${encodeURIComponent(id)}`, {
-    method: 'DELETE',
-    headers: authHeaders,
-  });
+  const params = new URLSearchParams();
+  if (options.scope === 'project') {
+    params.set('scope', 'project');
+    if (options.relatedIds && options.relatedIds.length > 0) {
+      params.set('relatedIds', options.relatedIds.join(','));
+    }
+  }
+  const qs = params.toString();
+  const res = await fetch(
+    `${API_BASE}/deployments/${encodeURIComponent(id)}${qs ? `?${qs}` : ''}`,
+    {
+      method: 'DELETE',
+      headers: authHeaders,
+    }
+  );
 
   const data = await res.json();
   if (!res.ok) {
     throw new Error(data.error || 'Failed to delete deployment');
   }
   return data as DeleteDeploymentResult;
+}
+
+export function getProjectGroupKey(d: Pick<Deployment, 'repoUrl' | 'rootDir'>): string {
+  const cleanRepo = d.repoUrl.replace(/\.git$/i, '').trim().toLowerCase();
+  const cleanDir = (d.rootDir || '').trim().toLowerCase();
+  return `${cleanRepo}::${cleanDir}`;
+}
+
+export function resolveProjectSummary(
+  builds: Deployment[],
+  allProjectBuilds: Deployment[],
+  activeByAlias: Record<string, string>
+): {
+  primary: Deployment;
+  primaryAliasId: string;
+  activeBuildId: string | null;
+} {
+  let primaryAliasId = builds[0].aliasId || builds[0].id;
+  let activeBuildId: string | null = activeByAlias[primaryAliasId] || null;
+
+  for (const b of allProjectBuilds) {
+    const alias = b.aliasId || b.id;
+    const mapped = activeByAlias[alias];
+    if (mapped && allProjectBuilds.some((item) => item.id === mapped && item.status === 'LIVE')) {
+      primaryAliasId = alias;
+      activeBuildId = mapped;
+      break;
+    }
+  }
+
+  if (!activeBuildId) {
+    const newestLive = allProjectBuilds.find((b) => b.status === 'LIVE');
+    if (newestLive) {
+      activeBuildId = newestLive.id;
+      primaryAliasId = newestLive.aliasId || newestLive.id;
+    }
+  }
+
+  const primary = (activeBuildId && builds.find((b) => b.id === activeBuildId)) || builds[0];
+  return { primary, primaryAliasId, activeBuildId };
 }
 
 function mapRawStatus(raw: string): DeploymentStatus {
