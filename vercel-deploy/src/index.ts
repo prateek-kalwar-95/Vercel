@@ -5,7 +5,12 @@ import { fileURLToPath } from "url";
 import { createClient } from "redis";
 import { copyFinalDist, downloads3Folder } from "./aws.js";
 import { DeploymentLogger } from "./logs.js";
-import { updateWorkerDeployment, upsertWorkerAlias } from "./supabase.js";
+import {
+    fetchWorkerDeploymentEnvVars,
+    fetchWorkerDeploymentRow,
+    updateWorkerDeployment,
+    upsertWorkerAlias,
+} from "./supabase.js";
 import { buildProject } from "./utils.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -22,6 +27,14 @@ subscriber.connect();
 const publisher = createClient({ url: redisUrl });
 publisher.connect();
 
+function buildOwnerPrefixFromIdentity(userId?: unknown, userEmail?: unknown): string {
+    if (typeof userId !== "string" || !userId) return "guest";
+    const rawEmail = typeof userEmail === "string" && userEmail ? userEmail : userId;
+    const raw = rawEmail.trim().toLowerCase();
+    const safe = raw.replace(/[^a-z0-9@._+-]/g, "_").replace(/\.{2,}/g, ".");
+    return `users/${safe || userId}`;
+}
+
 async function main() {
     while (true) {
         const pub = await subscriber.brPop("build-queue", 0);
@@ -35,7 +48,29 @@ async function main() {
 
         try {
             await logger.initSeq();
-            const meta = await publisher.hGetAll(`deployment:${id}`);
+            let meta = await publisher.hGetAll(`deployment:${id}`);
+            if (!meta.status) {
+                const dbRow = await fetchWorkerDeploymentRow(id);
+                if (dbRow) {
+                    const fallbackPrefix =
+                        typeof dbRow.s3_prefix === "string" && dbRow.s3_prefix
+                            ? dbRow.s3_prefix
+                            : buildOwnerPrefixFromIdentity(dbRow.user_id, dbRow.user_email);
+                    meta = {
+                        repoUrl: typeof dbRow.repo_url === "string" ? dbRow.repo_url : "",
+                        rootDir: typeof dbRow.root_dir === "string" ? dbRow.root_dir : "",
+                        branch: typeof dbRow.branch === "string" ? dbRow.branch : "",
+                        aliasId: typeof dbRow.alias_id === "string" && dbRow.alias_id ? dbRow.alias_id : id,
+                        redeployOf: typeof dbRow.redeploy_of === "string" ? dbRow.redeploy_of : "",
+                        userId: typeof dbRow.user_id === "string" ? dbRow.user_id : "",
+                        userEmail: typeof dbRow.user_email === "string" ? dbRow.user_email : "",
+                        s3Prefix: fallbackPrefix,
+                        expiresAt: typeof dbRow.expires_at === "string" ? dbRow.expires_at : "",
+                        status: typeof dbRow.status === "string" ? dbRow.status : "cloning",
+                    };
+                    await publisher.hSet(`deployment:${id}`, meta);
+                }
+            }
             const rootDir = meta.rootDir || "";
             const aliasId = meta.aliasId || id;
             const userId = meta.userId || null;
@@ -65,6 +100,14 @@ async function main() {
                     }
                 } catch {
                     // Ignore malformed env JSON
+                }
+            } else {
+                const dbEnvItems = await fetchWorkerDeploymentEnvVars(id);
+                if (dbEnvItems && dbEnvItems.length > 0) {
+                    await publisher.set(`deployment-env:${id}`, JSON.stringify({ items: dbEnvItems }));
+                    for (const item of dbEnvItems) {
+                        buildEnvVars[item.key] = item.value;
+                    }
                 }
             }
 
@@ -110,6 +153,8 @@ async function main() {
                 url: deployUrl,
                 snapshot_url: snapshotUrl,
                 alias_id: aliasId,
+                s3_prefix: s3Prefix,
+                dist_prefix: distBase,
                 duration: durationSec,
             });
             console.log(

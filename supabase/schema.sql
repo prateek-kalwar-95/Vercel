@@ -67,6 +67,8 @@ create table if not exists public.deployments (
   status text not null default 'cloning',
   url text,
   snapshot_url text,
+  s3_prefix text,
+  dist_prefix text,
   duration integer,
   error text,
   expires_at timestamptz,
@@ -76,6 +78,12 @@ create table if not exists public.deployments (
 
 alter table public.deployments
   add column if not exists user_email text;
+
+alter table public.deployments
+  add column if not exists s3_prefix text;
+
+alter table public.deployments
+  add column if not exists dist_prefix text;
 
 create index if not exists idx_deployments_user_created
   on public.deployments (user_id, created_at desc);
@@ -108,3 +116,22 @@ drop policy if exists "Users can view own aliases" on public.active_aliases;
 create policy "Users can view own aliases"
   on public.active_aliases for select
   using (auth.uid() = user_id);
+
+-- 4. Build-Time Environment Variables (durable backup for Redis deployment-env:<id>)
+create table if not exists public.deployment_env_vars (
+  deployment_id text primary key references public.deployments(id) on delete cascade,
+  items jsonb not null default '[]'::jsonb,
+  updated_at timestamptz not null default now()
+);
+
+alter table public.deployment_env_vars enable row level security;
+
+drop policy if exists "Users can view own deployment env vars" on public.deployment_env_vars;
+create policy "Users can view own deployment env vars"
+  on public.deployment_env_vars for select
+  using (
+    exists (
+      select 1 from public.deployments d
+      where d.id = deployment_id and d.user_id = auth.uid()
+    )
+  );

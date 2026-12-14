@@ -4,6 +4,7 @@ import dotenv from "dotenv";
 import path from "path";
 import { fileURLToPath } from "url";
 import { createClient } from "redis";
+import { resolveSubdomainFromDb } from "./supabase.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: path.resolve(__dirname, "../.env") });
@@ -57,11 +58,42 @@ app.get(/(.*)/, async (req, res) => {
 
     const filePath = normalizedReqPath === "/" ? "/index.html" : normalizedReqPath;
 
-    // Resolve alias pointer in Redis (e.g. alias:mpnzb -> 8prkx); falls back to subdomain
-    const resolvedId = (subdomain && (await redisClient.get(`alias:${subdomain}`))) || subdomain;
-    const distPrefix =
-        (resolvedId && (await redisClient.get(`dist-prefix:${resolvedId}`))) ||
-        `dist/${resolvedId}`;
+    // Resolve alias & dist prefix from Redis (<1ms); on Redis miss, fall back to Supabase and warm cache
+    let resolvedId = (subdomain && (await redisClient.get(`alias:${subdomain}`))) || "";
+    let distPrefix =
+        (resolvedId && (await redisClient.get(`dist-prefix:${resolvedId}`))) || "";
+
+    if (!distPrefix && subdomain) {
+        const directPrefix = await redisClient.get(`dist-prefix:${resolvedId || subdomain}`);
+        if (directPrefix) {
+            if (!resolvedId) resolvedId = subdomain;
+            distPrefix = directPrefix;
+        } else {
+            const dbResolved = await resolveSubdomainFromDb(subdomain);
+            if (dbResolved?.isExpired) {
+                res.status(404).send("Deployment expired.");
+                return;
+            }
+            if (dbResolved) {
+                resolvedId = dbResolved.resolvedId;
+                distPrefix = dbResolved.distPrefix;
+                const cacheTasks: Array<Promise<unknown>> = [
+                    redisClient.set(`dist-prefix:${resolvedId}`, distPrefix),
+                ];
+                if (dbResolved.hadAlias) {
+                    cacheTasks.push(redisClient.set(`alias:${subdomain}`, resolvedId));
+                }
+                void Promise.all(cacheTasks);
+            }
+        }
+    }
+
+    if (!resolvedId) {
+        resolvedId = subdomain;
+    }
+    if (!distPrefix) {
+        distPrefix = `dist/${resolvedId}`;
+    }
 
     console.log(`[Request] Host: ${host}, Subdomain: ${subdomain}, Resolved ID: ${resolvedId}, Prefix: ${distPrefix}, Path: ${filePath}`);
 

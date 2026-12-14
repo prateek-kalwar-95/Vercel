@@ -69,25 +69,71 @@ export interface DbDeploymentInput {
     alias_id: string;
     redeploy_of: string | null;
     status: string;
+    s3_prefix?: string | null;
+    dist_prefix?: string | null;
     expires_at: string | null;
+}
+
+export interface DbDeploymentRow {
+    id: string;
+    user_id: string | null;
+    user_email?: string | null;
+    repo_url: string;
+    repo_name: string;
+    root_dir: string;
+    branch: string | null;
+    alias_id: string;
+    redeploy_of: string | null;
+    status: string;
+    url: string | null;
+    snapshot_url: string | null;
+    s3_prefix?: string | null;
+    dist_prefix?: string | null;
+    duration: number | null;
+    error: string | null;
+    expires_at: string | null;
+    created_at: string;
+    updated_at: string;
+}
+
+export interface DbEnvVarItem {
+    key: string;
+    value: string;
+    isSecret: boolean;
+    updatedAt: string;
+}
+
+const OPTIONAL_MIGRATION_COLUMNS = ["user_email", "s3_prefix", "dist_prefix"] as const;
+
+function stripMissingColumn(
+    payload: Record<string, unknown>,
+    errorMessage: string
+): Record<string, unknown> | null {
+    for (const col of OPTIONAL_MIGRATION_COLUMNS) {
+        if (col in payload && errorMessage.includes(col)) {
+            const next = { ...payload };
+            delete next[col];
+            return next;
+        }
+    }
+    return null;
 }
 
 export async function insertDeploymentRecord(record: DbDeploymentInput): Promise<void> {
     const supabase = getSupabaseAdmin();
     if (!supabase) return;
 
-    const { error } = await supabase.from("deployments").upsert(record, { onConflict: "id" });
-    if (error && error.message.includes("user_email")) {
-        // Graceful fallback if deployments.user_email migration hasn't been run in Supabase yet
-        const { user_email: _omitted, ...legacyRecord } = record;
-        const retry = await supabase.from("deployments").upsert(legacyRecord, { onConflict: "id" });
-        if (retry.error) {
-            console.error("[Supabase Insert Deployment Error]", retry.error.message);
+    let payload: Record<string, unknown> = { ...record };
+    for (let attempt = 0; attempt <= OPTIONAL_MIGRATION_COLUMNS.length; attempt++) {
+        const { error } = await supabase.from("deployments").upsert(payload, { onConflict: "id" });
+        if (!error) return;
+
+        const fallback = stripMissingColumn(payload, error.message);
+        if (!fallback) {
+            console.error("[Supabase Insert Deployment Error]", error.message);
+            return;
         }
-        return;
-    }
-    if (error) {
-        console.error("[Supabase Insert Deployment Error]", error.message);
+        payload = fallback;
     }
 }
 
@@ -98,13 +144,18 @@ export async function updateDeploymentRecord(
     const supabase = getSupabaseAdmin();
     if (!supabase) return;
 
-    const { error } = await supabase
-        .from("deployments")
-        .update({ ...patch, updated_at: new Date().toISOString() })
-        .eq("id", id);
+    let payload: Record<string, unknown> = { ...patch, updated_at: new Date().toISOString() };
+    for (let attempt = 0; attempt <= OPTIONAL_MIGRATION_COLUMNS.length; attempt++) {
+        if (Object.keys(payload).length === 0) return;
+        const { error } = await supabase.from("deployments").update(payload).eq("id", id);
+        if (!error) return;
 
-    if (error) {
-        console.error(`[Supabase Update Deployment ${id} Error]`, error.message);
+        const fallback = stripMissingColumn(payload, error.message);
+        if (!fallback) {
+            console.error(`[Supabase Update Deployment ${id} Error]`, error.message);
+            return;
+        }
+        payload = fallback;
     }
 }
 
@@ -215,4 +266,110 @@ export async function fetchUserDeployments(userId: string) {
         deployments: rows || [],
         activeByAlias,
     };
+}
+
+export async function fetchDeploymentById(id: string): Promise<DbDeploymentRow | null> {
+    const supabase = getSupabaseAdmin();
+    if (!supabase) return null;
+
+    const { data, error } = await supabase
+        .from("deployments")
+        .select("*")
+        .eq("id", id)
+        .maybeSingle();
+
+    if (error) {
+        console.error(`[Supabase Fetch Deployment ${id} Error]`, error.message);
+        return null;
+    }
+
+    return (data as DbDeploymentRow | null) || null;
+}
+
+export async function fetchExpiredDeploymentIds(): Promise<string[]> {
+    const supabase = getSupabaseAdmin();
+    if (!supabase) return [];
+
+    const { data, error } = await supabase
+        .from("deployments")
+        .select("id")
+        .not("expires_at", "is", null)
+        .lte("expires_at", new Date().toISOString())
+        .neq("status", "expired")
+        .limit(100);
+
+    if (error) {
+        console.error("[Supabase Fetch Expired Deployments Error]", error.message);
+        return [];
+    }
+
+    return (data || [])
+        .map((row) => (typeof row.id === "string" ? row.id : ""))
+        .filter(Boolean);
+}
+
+export async function upsertDeploymentEnvVars(
+    deploymentId: string,
+    items: DbEnvVarItem[]
+): Promise<void> {
+    const supabase = getSupabaseAdmin();
+    if (!supabase) return;
+
+    if (items.length === 0) {
+        const { error } = await supabase
+            .from("deployment_env_vars")
+            .delete()
+            .eq("deployment_id", deploymentId);
+        if (error && !error.message.includes("deployment_env_vars")) {
+            console.error(`[Supabase Delete Env ${deploymentId} Error]`, error.message);
+        }
+        return;
+    }
+
+    const { error } = await supabase.from("deployment_env_vars").upsert(
+        {
+            deployment_id: deploymentId,
+            items,
+            updated_at: new Date().toISOString(),
+        },
+        { onConflict: "deployment_id" }
+    );
+
+    if (error) {
+        console.error(`[Supabase Upsert Env ${deploymentId} Error]`, error.message);
+    }
+}
+
+export async function fetchDeploymentEnvVars(deploymentId: string): Promise<DbEnvVarItem[] | null> {
+    const supabase = getSupabaseAdmin();
+    if (!supabase) return null;
+
+    const { data, error } = await supabase
+        .from("deployment_env_vars")
+        .select("items")
+        .eq("deployment_id", deploymentId)
+        .maybeSingle();
+
+    if (error) {
+        if (!error.message.includes("deployment_env_vars")) {
+            console.error(`[Supabase Fetch Env ${deploymentId} Error]`, error.message);
+        }
+        return null;
+    }
+
+    if (!data || !Array.isArray(data.items)) {
+        return null;
+    }
+
+    return (data.items as Array<Record<string, unknown>>)
+        .filter((item) => item && typeof item.key === "string" && typeof item.value === "string")
+        .map((item) => ({
+            key: item.key as string,
+            value: item.value as string,
+            isSecret: Boolean(item.isSecret),
+            updatedAt:
+                typeof item.updatedAt === "string" && item.updatedAt
+                    ? item.updatedAt
+                    : new Date().toISOString(),
+        }));
 }

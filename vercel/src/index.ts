@@ -13,11 +13,15 @@ import { DeploymentLogger, type LogPayload, type StatusPayload } from "./logs.js
 import {
     deleteActiveAliasRecord,
     deleteDeploymentRecord,
+    fetchDeploymentById,
+    fetchDeploymentEnvVars,
+    fetchExpiredDeploymentIds,
     fetchUserDeployments,
     getActiveAliasOwner,
     insertDeploymentRecord,
     updateDeploymentRecord,
     upsertActiveAliasRecord,
+    upsertDeploymentEnvVars,
     verifyAccessToken,
     type AuthenticatedUser,
 } from "./supabase.js";
@@ -69,11 +73,106 @@ function buildDeployUrl(subdomain: string): string {
     return `${deployProtocol}://${subdomain}.${deployBaseDomain}`;
 }
 
+function buildOwnerPrefixFromIdentity(userId?: string | null, userEmail?: string | null): string {
+    if (!userId) return "guest";
+    const raw = (userEmail || userId).trim().toLowerCase();
+    const safe = raw.replace(/[^a-z0-9@._+-]/g, "_").replace(/\.{2,}/g, ".");
+    return `users/${safe || userId}`;
+}
+
 function buildOwnerPrefix(user?: AuthenticatedUser | null): string {
     if (!user) return "guest";
-    const raw = (user.email || user.id).trim().toLowerCase();
-    const safe = raw.replace(/[^a-z0-9@._+-]/g, "_").replace(/\.{2,}/g, ".");
-    return `users/${safe || user.id}`;
+    return buildOwnerPrefixFromIdentity(user.id, user.email || null);
+}
+
+async function getDeploymentMetaWithFallback(id: string): Promise<Record<string, string>> {
+    const meta = await subscriber.hGetAll(`deployment:${id}`);
+    if (meta.status) {
+        return meta;
+    }
+
+    const row = await fetchDeploymentById(id);
+    if (!row || row.status === "expired") {
+        return {};
+    }
+
+    const s3Prefix =
+        typeof row.s3_prefix === "string" && row.s3_prefix
+            ? row.s3_prefix
+            : buildOwnerPrefixFromIdentity(row.user_id, row.user_email ?? null);
+    const hydrated: Record<string, string> = {
+        repoUrl: row.repo_url || "",
+        rootDir: row.root_dir || "",
+        branch: row.branch || "",
+        aliasId: row.alias_id || id,
+        redeployOf: row.redeploy_of || "",
+        userId: row.user_id || "",
+        userEmail: row.user_email || "",
+        s3Prefix,
+        expiresAt: row.expires_at || "",
+        status: row.status || "cloning",
+        url: row.url || "",
+        snapshotUrl: row.snapshot_url || "",
+        duration:
+            row.duration !== null && row.duration !== undefined ? String(row.duration) : "",
+        error: row.error || "",
+    };
+
+    const tasks: Array<Promise<unknown>> = [
+        publisher.hSet(`deployment:${id}`, hydrated),
+        publisher.hSet("status", id, hydrated.status || "cloning"),
+    ];
+    if (row.dist_prefix) {
+        tasks.push(publisher.set(`dist-prefix:${id}`, row.dist_prefix));
+    } else if (hydrated.status === "live") {
+        const computedDist = s3Prefix ? `${s3Prefix}/dist/${id}` : `dist/${id}`;
+        tasks.push(publisher.set(`dist-prefix:${id}`, computedDist));
+    }
+    if (row.expires_at) {
+        const expMs = new Date(row.expires_at).getTime();
+        if (Number.isFinite(expMs)) {
+            tasks.push(publisher.zAdd("expiring-deployments", { score: expMs, value: id }));
+        }
+    }
+    await Promise.all(tasks);
+
+    return hydrated;
+}
+
+async function getActiveAliasWithFallback(aliasId: string): Promise<string | null> {
+    const cached = await subscriber.get(`alias:${aliasId}`);
+    if (cached) return cached;
+
+    const owner = await getActiveAliasOwner(aliasId);
+    if (!owner?.deploymentId) return null;
+
+    const targetMeta = await getDeploymentMetaWithFallback(owner.deploymentId);
+    if (!targetMeta.status) return null;
+
+    await publisher.set(`alias:${aliasId}`, owner.deploymentId);
+    return owner.deploymentId;
+}
+
+async function getDeploymentEnvWithFallback(id: string): Promise<StoredEnvVarItem[]> {
+    const rawEnv = await subscriber.get(`deployment-env:${id}`);
+    if (rawEnv) {
+        try {
+            const parsed = JSON.parse(rawEnv) as { items?: StoredEnvVarItem[] };
+            if (Array.isArray(parsed.items)) {
+                return parsed.items;
+            }
+        } catch {
+            return [];
+        }
+    }
+
+    const dbItems = await fetchDeploymentEnvVars(id);
+    if (dbItems && dbItems.length > 0) {
+        await publisher.set(`deployment-env:${id}`, JSON.stringify({ items: dbItems }));
+        return dbItems;
+    }
+
+    return [];
 }
 
 class AliasConflictError extends Error {
@@ -112,7 +211,7 @@ async function assertAliasAvailable(
     const targetMeta =
         existingTargetId === aliasId && directDeploymentMeta.status
             ? directDeploymentMeta
-            : await subscriber.hGetAll(`deployment:${existingTargetId}`);
+            : await getDeploymentMetaWithFallback(existingTargetId);
 
     const ownerUserId = targetMeta.userId || dbOwner?.userId || null;
 
@@ -261,7 +360,7 @@ async function purgeDeployment(
     id: string,
     options: { markExpiredInDb?: boolean } = {}
 ): Promise<{ deletedObjects: number; clearedAlias: string | null }> {
-    const meta = await subscriber.hGetAll(`deployment:${id}`);
+    const meta = await getDeploymentMetaWithFallback(id);
     const aliasId = meta.aliasId || id;
     const s3Prefix = meta.s3Prefix || "";
     const outputPrefix = s3Prefix ? `${s3Prefix}/output/${id}/` : `output/${id}/`;
@@ -270,7 +369,7 @@ async function purgeDeployment(
     const [deletedOutput, deletedDist, currentAliasTarget] = await Promise.all([
         deleteS3Prefix(outputPrefix),
         deleteS3Prefix(distPrefix),
-        subscriber.get(`alias:${aliasId}`),
+        getActiveAliasWithFallback(aliasId),
     ]);
 
     let clearedAlias: string | null = null;
@@ -316,7 +415,11 @@ async function purgeDeployment(
 async function cleanupExpiredDeployments(): Promise<void> {
     try {
         const now = Date.now();
-        const expiredIds = await subscriber.zRangeByScore("expiring-deployments", 0, now);
+        const [redisExpiredIds, dbExpiredIds] = await Promise.all([
+            subscriber.zRangeByScore("expiring-deployments", 0, now),
+            fetchExpiredDeploymentIds(),
+        ]);
+        const expiredIds = new Set([...redisExpiredIds, ...dbExpiredIds]);
         for (const id of expiredIds) {
             console.log(`[TTL Cleanup] Expiring deployment ${id}`);
             await purgeDeployment(id, { markExpiredInDb: true });
@@ -325,6 +428,8 @@ async function cleanupExpiredDeployments(): Promise<void> {
         console.error("[TTL Cleanup Error]", error);
     }
 }
+
+void cleanupExpiredDeployments();
 
 setInterval(() => {
     void cleanupExpiredDeployments();
@@ -481,6 +586,8 @@ async function getEnrichedUserDeployments(userId: string) {
             const activeTarget = aliasId ? await subscriber.get(`alias:${aliasId}`) : null;
             if (activeTarget) {
                 result.activeByAlias[aliasId] = activeTarget;
+            } else if (aliasId && result.activeByAlias[aliasId]) {
+                void publisher.set(`alias:${aliasId}`, result.activeByAlias[aliasId]);
             }
 
             const mergedRow: Record<string, any> = {
@@ -569,7 +676,7 @@ app.post("/deployments/migrate", async (req, res) => {
     for (const id of migrateIds) {
         const [redisStatus, meta] = await Promise.all([
             subscriber.hGet("status", id),
-            subscriber.hGetAll(`deployment:${id}`),
+            getDeploymentMetaWithFallback(id),
         ]);
 
         if (!meta.status && !redisStatus) {
@@ -620,13 +727,18 @@ app.post("/deployments/migrate", async (req, res) => {
             expiresAt: "",
         });
 
-        await updateDeploymentRecord(id, {
+        const updatePatch: Record<string, unknown> = {
             user_id: user.id,
             user_email: user.email || null,
+            s3_prefix: finalPrefix,
             expires_at: null,
-        });
+        };
+        if (currentStatus === "live") {
+            updatePatch.dist_prefix = finalPrefix ? `${finalPrefix}/dist/${id}` : `dist/${id}`;
+        }
+        await updateDeploymentRecord(id, updatePatch);
 
-        const currentAliasTarget = await subscriber.get(`alias:${aliasId}`);
+        const currentAliasTarget = await getActiveAliasWithFallback(aliasId);
         if (currentAliasTarget === id) {
             await upsertActiveAliasRecord(aliasId, id, user.id);
         }
@@ -635,7 +747,7 @@ app.post("/deployments/migrate", async (req, res) => {
     }
 
     for (const id of deleteIds) {
-        const meta = await subscriber.hGetAll(`deployment:${id}`);
+        const meta = await getDeploymentMetaWithFallback(id);
         if (!meta.status) {
             missingIds.push(id);
             continue;
@@ -1208,20 +1320,10 @@ app.post("/deploy", async (req, res) => {
         if (req.body?.envVars !== undefined) {
             resolvedEnvItems = sanitizeEnvVars(req.body.envVars);
         } else if (redeployOf) {
-            const parentMeta = await subscriber.hGetAll(`deployment:${redeployOf}`);
+            const parentMeta = await getDeploymentMetaWithFallback(redeployOf);
             const parentAccess = await authorizeDeploymentAccess(req, parentMeta);
             if (parentAccess.allowed) {
-                const rawParentEnv = await subscriber.get(`deployment-env:${redeployOf}`);
-                if (rawParentEnv) {
-                    try {
-                        const parsedEnv = JSON.parse(rawParentEnv) as { items?: StoredEnvVarItem[] };
-                        if (Array.isArray(parsedEnv.items)) {
-                            resolvedEnvItems = parsedEnv.items;
-                        }
-                    } catch {
-                        // Ignore malformed stored env JSON
-                    }
-                }
+                resolvedEnvItems = await getDeploymentEnvWithFallback(redeployOf);
             }
         }
 
@@ -1264,8 +1366,13 @@ app.post("/deploy", async (req, res) => {
             alias_id: rawAlias,
             redeploy_of: redeployOf || null,
             status: "cloning",
+            s3_prefix: s3Prefix,
             expires_at: expiresAtIso,
         });
+
+        if (resolvedEnvItems.length > 0) {
+            await upsertDeploymentEnvVars(projectId, resolvedEnvItems);
+        }
 
         // Respond immediately so the frontend can open the SSE stream right away
         res.status(202).json({
@@ -1303,7 +1410,7 @@ app.get("/logs/:id/stream", async (req, res) => {
         return;
     }
 
-    const initialMeta = await subscriber.hGetAll(`deployment:${id}`);
+    const initialMeta = await getDeploymentMetaWithFallback(id);
     const access = await authorizeDeploymentAccess(req, initialMeta);
     if (!access.allowed) {
         res.status(access.statusCode).json({ error: access.error });
@@ -1340,7 +1447,7 @@ app.get("/logs/:id/stream", async (req, res) => {
     const [rawHistory, status, meta] = await Promise.all([
         subscriber.lRange(`logs:${id}`, 0, -1),
         subscriber.hGet("status", id),
-        subscriber.hGetAll(`deployment:${id}`),
+        getDeploymentMetaWithFallback(id),
     ]);
 
     if (closed) return;
@@ -1359,7 +1466,7 @@ app.get("/logs/:id/stream", async (req, res) => {
     }
 
     const aliasId = meta.aliasId || id;
-    const activeDeploymentId = (await subscriber.get(`alias:${aliasId}`)) || undefined;
+    const activeDeploymentId = (await getActiveAliasWithFallback(aliasId)) || undefined;
 
     writeSseEvent(res, "init", {
         status: status || meta.status || "cloning",
@@ -1419,7 +1526,7 @@ app.get("/status", async (req, res) => {
 
     const [status, meta] = await Promise.all([
         subscriber.hGet("status", id),
-        subscriber.hGetAll(`deployment:${id}`),
+        getDeploymentMetaWithFallback(id),
     ]);
 
     const access = await authorizeDeploymentAccess(req, meta);
@@ -1429,10 +1536,10 @@ app.get("/status", async (req, res) => {
     }
 
     const aliasId = meta.aliasId || id;
-    const activeDeploymentId = await subscriber.get(`alias:${aliasId}`);
+    const activeDeploymentId = await getActiveAliasWithFallback(aliasId);
 
     res.json({
-        status,
+        status: status || meta.status || null,
         rootDir: meta.rootDir || "",
         branch: meta.branch || "",
         aliasId,
@@ -1449,7 +1556,7 @@ app.get("/status", async (req, res) => {
 app.get("/alias/:aliasId", async (req, res) => {
     try {
         const aliasId = normalizeSubdomain(req.params.aliasId || "");
-        const activeDeploymentId = await subscriber.get(`alias:${aliasId}`);
+        const activeDeploymentId = await getActiveAliasWithFallback(aliasId);
         res.json({
             aliasId,
             activeDeploymentId: activeDeploymentId || null,
@@ -1479,7 +1586,7 @@ app.post("/deployments/:id/promote", async (req, res) => {
 
         const [status, meta] = await Promise.all([
             subscriber.hGet("status", id),
-            subscriber.hGetAll(`deployment:${id}`),
+            getDeploymentMetaWithFallback(id),
         ]);
 
         if (!status && !meta.status) {
@@ -1542,7 +1649,7 @@ app.post("/deployments/:id/domain", async (req, res) => {
 
         const [status, meta] = await Promise.all([
             subscriber.hGet("status", id),
-            subscriber.hGetAll(`deployment:${id}`),
+            getDeploymentMetaWithFallback(id),
         ]);
 
         if (!status && !meta.status) {
@@ -1595,7 +1702,7 @@ app.get("/deployments/:id/env", async (req, res) => {
         return;
     }
 
-    const meta = await subscriber.hGetAll(`deployment:${id}`);
+    const meta = await getDeploymentMetaWithFallback(id);
     if (!meta.status) {
         res.status(404).json({ error: `Deployment "${id}" not found.` });
         return;
@@ -1607,19 +1714,7 @@ app.get("/deployments/:id/env", async (req, res) => {
         return;
     }
 
-    const rawEnv = await subscriber.get(`deployment-env:${id}`);
-    let items: StoredEnvVarItem[] = [];
-    if (rawEnv) {
-        try {
-            const parsed = JSON.parse(rawEnv) as { items?: StoredEnvVarItem[] };
-            if (Array.isArray(parsed.items)) {
-                items = parsed.items;
-            }
-        } catch {
-            items = [];
-        }
-    }
-
+    const items = await getDeploymentEnvWithFallback(id);
     res.json({ items: maskEnvItemsForResponse(items) });
 });
 
@@ -1631,7 +1726,7 @@ app.put("/deployments/:id/env", async (req, res) => {
             return;
         }
 
-        const meta = await subscriber.hGetAll(`deployment:${id}`);
+        const meta = await getDeploymentMetaWithFallback(id);
         if (!meta.status) {
             res.status(404).json({ error: `Deployment "${id}" not found.` });
             return;
@@ -1643,17 +1738,10 @@ app.put("/deployments/:id/env", async (req, res) => {
             return;
         }
 
-        const rawExisting = await subscriber.get(`deployment-env:${id}`);
+        const existingItems = await getDeploymentEnvWithFallback(id);
         const existingByKey: Record<string, StoredEnvVarItem> = {};
-        if (rawExisting) {
-            try {
-                const parsed = JSON.parse(rawExisting) as { items?: StoredEnvVarItem[] };
-                for (const item of parsed.items || []) {
-                    existingByKey[item.key] = item;
-                }
-            } catch {
-                // Ignore malformed stored JSON
-            }
+        for (const item of existingItems) {
+            existingByKey[item.key] = item;
         }
 
         const sanitized = sanitizeEnvVars(req.body?.items ?? req.body?.envVars ?? [], existingByKey);
@@ -1662,6 +1750,7 @@ app.put("/deployments/:id/env", async (req, res) => {
         } else {
             await publisher.set(`deployment-env:${id}`, JSON.stringify({ items: sanitized }));
         }
+        await upsertDeploymentEnvVars(id, sanitized);
 
         res.json({ items: maskEnvItemsForResponse(sanitized) });
     } catch (error) {
@@ -1679,7 +1768,7 @@ app.delete("/deployments/:id", async (req, res) => {
             return;
         }
 
-        const meta = await subscriber.hGetAll(`deployment:${id}`);
+        const meta = await getDeploymentMetaWithFallback(id);
         const access = await authorizeDeploymentAccess(req, meta);
         if (!access.allowed) {
             res.status(access.statusCode).json({ error: access.error });
