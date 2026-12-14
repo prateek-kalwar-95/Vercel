@@ -28,6 +28,8 @@ export interface Deployment {
   repoName: string;
   rootDir?: string;
   branch?: string;
+  commitHash?: string;
+  commitMessage?: string;
   aliasId?: string;
   snapshotUrl?: string;
   redeployOf?: string;

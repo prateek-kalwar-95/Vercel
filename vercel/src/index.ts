@@ -104,6 +104,8 @@ async function getDeploymentMetaWithFallback(id: string): Promise<Record<string,
         repoUrl: row.repo_url || "",
         rootDir: row.root_dir || "",
         branch: row.branch || "",
+        commitHash: row.commit_hash || "",
+        commitMessage: row.commit_message || "",
         aliasId: row.alias_id || id,
         redeployOf: row.redeploy_of || "",
         userId: row.user_id || "",
@@ -593,6 +595,9 @@ async function getEnrichedUserDeployments(userId: string) {
             const mergedRow: Record<string, any> = {
                 ...row,
                 status: liveStatus,
+                branch: meta.branch || row.branch || null,
+                commit_hash: meta.commitHash || row.commit_hash || null,
+                commit_message: meta.commitMessage || row.commit_message || null,
                 alias_id: aliasId,
                 url: meta.url || row.url || null,
                 snapshot_url: meta.snapshotUrl || row.snapshot_url || null,
@@ -1184,6 +1189,28 @@ async function runIngestionPipeline(
         const authCloneUrl = buildAuthenticatedCloneUrl(cloneUrl, githubToken);
         await simpleGit().clone(authCloneUrl, folderPath, cloneArgs);
 
+        let resolvedBranch = branch || "";
+        let commitHash = "";
+        let commitMessage = "";
+        try {
+            const clonedGit = simpleGit(folderPath);
+            const [logRes, branchRes] = await Promise.all([
+                clonedGit.log({ maxCount: 1 }),
+                resolvedBranch ? Promise.resolve(null) : clonedGit.branchLocal(),
+            ]);
+            if (!resolvedBranch && branchRes?.current) {
+                resolvedBranch = branchRes.current;
+            }
+            if (logRes.latest?.hash) {
+                commitHash = logRes.latest.hash.slice(0, 7);
+            }
+            if (logRes.latest?.message) {
+                commitMessage = logRes.latest.message.split(/\r?\n/)[0]?.trim() || "";
+            }
+        } catch (gitMetaErr) {
+            console.warn(`[Git Meta Warning] ${projectId}:`, gitMetaErr);
+        }
+
         const targetPath = rootDir ? path.join(folderPath, rootDir) : folderPath;
         if (!fs.existsSync(targetPath) || !fs.statSync(targetPath).isDirectory()) {
             const errMsg = `Selected directory "${rootDir || "."}" was not found in repository.`;
@@ -1193,8 +1220,17 @@ async function runIngestionPipeline(
             return;
         }
 
-        await logger.setStatus("uploading");
-        await updateDeploymentRecord(projectId, { status: "uploading" });
+        await logger.setStatus("uploading", {
+            ...(resolvedBranch ? { branch: resolvedBranch } : {}),
+            ...(commitHash ? { commitHash } : {}),
+            ...(commitMessage ? { commitMessage } : {}),
+        });
+        await updateDeploymentRecord(projectId, {
+            status: "uploading",
+            branch: resolvedBranch || null,
+            commit_hash: commitHash || null,
+            commit_message: commitMessage || null,
+        });
         const files = getAllFiles(folderPath);
         const outputBase = s3Prefix ? `${s3Prefix}/output/${projectId}` : `output/${projectId}`;
         logger.log("system", `Clone complete. Uploading ${files.length} source files to ${outputBase}...`);
@@ -1472,6 +1508,8 @@ app.get("/logs/:id/stream", async (req, res) => {
         status: status || meta.status || "cloning",
         rootDir: meta.rootDir || "",
         branch: meta.branch || "",
+        commitHash: meta.commitHash || null,
+        commitMessage: meta.commitMessage || null,
         aliasId,
         activeDeploymentId: activeDeploymentId || null,
         redeployOf: meta.redeployOf || null,
@@ -1542,6 +1580,8 @@ app.get("/status", async (req, res) => {
         status: status || meta.status || null,
         rootDir: meta.rootDir || "",
         branch: meta.branch || "",
+        commitHash: meta.commitHash || null,
+        commitMessage: meta.commitMessage || null,
         aliasId,
         activeDeploymentId: activeDeploymentId || null,
         redeployOf: meta.redeployOf || null,

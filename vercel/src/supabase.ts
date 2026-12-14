@@ -66,6 +66,8 @@ export interface DbDeploymentInput {
     repo_name: string;
     root_dir: string;
     branch: string | null;
+    commit_hash?: string | null;
+    commit_message?: string | null;
     alias_id: string;
     redeploy_of: string | null;
     status: string;
@@ -82,6 +84,8 @@ export interface DbDeploymentRow {
     repo_name: string;
     root_dir: string;
     branch: string | null;
+    commit_hash?: string | null;
+    commit_message?: string | null;
     alias_id: string;
     redeploy_of: string | null;
     status: string;
@@ -103,7 +107,13 @@ export interface DbEnvVarItem {
     updatedAt: string;
 }
 
-const OPTIONAL_MIGRATION_COLUMNS = ["user_email", "s3_prefix", "dist_prefix"] as const;
+const OPTIONAL_MIGRATION_COLUMNS = [
+    "user_email",
+    "s3_prefix",
+    "dist_prefix",
+    "commit_hash",
+    "commit_message",
+] as const;
 
 function stripMissingColumn(
     payload: Record<string, unknown>,

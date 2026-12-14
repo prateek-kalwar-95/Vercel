@@ -281,6 +281,8 @@ function mapCloudDeploymentRow(row: Record<string, any>): Deployment {
     repoName: row.repo_name,
     rootDir: row.root_dir || '',
     branch: row.branch || undefined,
+    commitHash: row.commit_hash || undefined,
+    commitMessage: row.commit_message || undefined,
     aliasId,
     redeployOf: row.redeploy_of || undefined,
     expiresAt: row.expires_at || null,

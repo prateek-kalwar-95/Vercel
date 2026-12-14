@@ -16,6 +16,9 @@ export interface StatusPayload {
     id: string;
     type: "status";
     status: string;
+    branch?: string;
+    commitHash?: string;
+    commitMessage?: string;
     error?: string;
     url?: string;
     snapshotUrl?: string;
@@ -63,6 +66,9 @@ export class DeploymentLogger {
     async setStatus(
         status: string,
         extra?: {
+            branch?: string;
+            commitHash?: string;
+            commitMessage?: string;
             error?: string;
             url?: string;
             snapshotUrl?: string;
@@ -75,6 +81,9 @@ export class DeploymentLogger {
         await this.redis.hSet("status", this.deploymentId, status);
 
         const metaUpdate: Record<string, string> = { status };
+        if (extra?.branch) metaUpdate.branch = extra.branch;
+        if (extra?.commitHash) metaUpdate.commitHash = extra.commitHash;
+        if (extra?.commitMessage) metaUpdate.commitMessage = extra.commitMessage;
         if (extra?.error) metaUpdate.error = extra.error;
         if (extra?.url) metaUpdate.url = extra.url;
         if (extra?.snapshotUrl) metaUpdate.snapshotUrl = extra.snapshotUrl;
@@ -88,6 +97,9 @@ export class DeploymentLogger {
             status,
             timestamp: new Date().toISOString(),
         };
+        if (extra?.branch) payload.branch = extra.branch;
+        if (extra?.commitHash) payload.commitHash = extra.commitHash;
+        if (extra?.commitMessage) payload.commitMessage = extra.commitMessage;
         if (extra?.error) payload.error = extra.error;
         if (extra?.url) payload.url = extra.url;
         if (extra?.snapshotUrl) payload.snapshotUrl = extra.snapshotUrl;

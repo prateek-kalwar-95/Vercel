@@ -234,19 +234,42 @@ export function DeploymentMetadata({
 
             <div className="space-y-1.5 min-w-0 sm:border-l sm:border-[#222222] sm:pl-5">
               <div className="text-[12px] font-medium text-[#85858D]">Source</div>
-              <div className="flex flex-wrap items-center gap-2 text-[13px] text-[#FAFAFA]">
-                <span className="inline-flex items-center gap-1.5 rounded-[6px] border border-[#292929] bg-[#141414] px-2 py-0.5 font-mono text-[12px] text-[#FAFAFA]">
-                  <GitBranch className="h-3 w-3 text-[#85858D]" />
-                  <span>{deployment.branch || 'main'}</span>
-                </span>
-                <span className="inline-flex items-center gap-1 font-mono text-[12px] text-[#A1A1AA]">
-                  <GitCommitHorizontal className="h-3.5 w-3.5 text-[#85858D]" />
-                  <span>{deployment.id}</span>
-                </span>
-                {deployment.redeployOf && (
-                  <span className="font-mono text-[11px] text-[#85858D]">
-                    (redeploy of {deployment.redeployOf})
+              <div className="space-y-1.5 min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center gap-1.5 rounded-[6px] border border-[#292929] bg-[#141414] px-2 py-0.5 font-mono text-[12px] text-[#FAFAFA]">
+                    <GitBranch className="h-3 w-3 text-[#85858D]" />
+                    <span>{deployment.branch || 'main'}</span>
                   </span>
+                  {deployment.redeployOf && (
+                    <span className="font-mono text-[11px] text-[#85858D]">
+                      redeploy of {deployment.redeployOf}
+                    </span>
+                  )}
+                </div>
+
+                {deployment.commitHash ? (
+                  <a
+                    href={`${deployment.repoUrl.replace(/\.git$/, '')}/commit/${deployment.commitHash}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    title={deployment.commitMessage || deployment.commitHash}
+                    className="flex items-center gap-1.5 text-[12px] text-[#FAFAFA] hover:text-[#A1A1AA] transition-colors min-w-0"
+                  >
+                    <GitCommitHorizontal className="h-3.5 w-3.5 text-[#85858D] shrink-0" />
+                    <span className="font-mono text-[#A1A1AA] shrink-0">
+                      {deployment.commitHash}
+                    </span>
+                    {deployment.commitMessage && (
+                      <span className="truncate text-[#FAFAFA]">
+                        {deployment.commitMessage}
+                      </span>
+                    )}
+                  </a>
+                ) : (
+                  <div className="flex items-center gap-1.5 text-[12px] text-[#85858D] min-w-0">
+                    <GitCommitHorizontal className="h-3.5 w-3.5 shrink-0" />
+                    <span className="font-mono">{deployment.id}</span>
+                  </div>
                 )}
               </div>
             </div>

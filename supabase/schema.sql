@@ -62,6 +62,8 @@ create table if not exists public.deployments (
   repo_name text not null,
   root_dir text not null default '',
   branch text,
+  commit_hash text,
+  commit_message text,
   alias_id text not null,
   redeploy_of text,
   status text not null default 'cloning',
@@ -84,6 +86,12 @@ alter table public.deployments
 
 alter table public.deployments
   add column if not exists dist_prefix text;
+
+alter table public.deployments
+  add column if not exists commit_hash text;
+
+alter table public.deployments
+  add column if not exists commit_message text;
 
 create index if not exists idx_deployments_user_created
   on public.deployments (user_id, created_at desc);

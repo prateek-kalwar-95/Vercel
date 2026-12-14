@@ -29,6 +29,8 @@ interface StreamInitEvent {
   status: string | null;
   rootDir?: string;
   branch?: string;
+  commitHash?: string | null;
+  commitMessage?: string | null;
   aliasId?: string;
   activeDeploymentId?: string | null;
   redeployOf?: string | null;
@@ -42,6 +44,9 @@ interface StreamInitEvent {
 
 interface StreamStatusEvent {
   status: string;
+  branch?: string;
+  commitHash?: string;
+  commitMessage?: string;
   error?: string;
   url?: string;
   snapshotUrl?: string;
@@ -154,6 +159,9 @@ export function DeploymentDetail() {
           updateStatus(id, uiStatus, undefined, deployUrl, {
             aliasId: aliasKey,
             snapshotUrl: data.snapshotUrl || getDeploymentUrl(id),
+            branch: data.branch || undefined,
+            commitHash: data.commitHash || undefined,
+            commitMessage: data.commitMessage || undefined,
             redeployOf: data.redeployOf || undefined,
             expiresAt: data.expiresAt ?? undefined,
             duration: typeof data.duration === 'number' ? data.duration : undefined,
@@ -199,6 +207,9 @@ export function DeploymentDetail() {
           updateStatus(id, uiStatus, undefined, deployUrl, {
             aliasId: aliasKey,
             snapshotUrl: data.snapshotUrl || getDeploymentUrl(id),
+            branch: data.branch || undefined,
+            commitHash: data.commitHash || undefined,
+            commitMessage: data.commitMessage || undefined,
             duration: typeof data.duration === 'number' ? data.duration : undefined,
           });
 
