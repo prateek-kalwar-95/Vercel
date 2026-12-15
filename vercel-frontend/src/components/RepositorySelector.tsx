@@ -4,13 +4,11 @@ import {
   CheckCircle2,
   ChevronDown,
   Clock,
-  Folder,
   FolderGit2,
   Globe,
   KeyRound,
   Lock,
   Plus,
-  Server,
   Trash2,
   Unlock,
   Upload,
@@ -71,7 +69,9 @@ export function RepositorySelector({
   const [envOpen, setEnvOpen] = useState(false);
   const envFileRef = useRef<HTMLInputElement>(null);
 
-  const activeDir = useCustomDir ? customDir.trim() || '.' : selectedDir;
+  const frontendProjects = projects.filter((p) => p.kind === 'frontend');
+  const nonFrontendProjects = projects.filter((p) => p.kind !== 'frontend');
+  const activeDir = useCustomDir ? customDir.trim() : selectedDir;
   const selectedProject = projects.find((p) => p.dir === activeDir);
   const ttlOptions = isSignedIn ? USER_TTL_OPTIONS : GUEST_TTL_OPTIONS;
   const configuredCount = envVars.filter((v) => v.key.trim().length > 0).length;
@@ -111,10 +111,14 @@ export function RepositorySelector({
         <div className="min-w-0">
           <h3 className="text-[14px] font-semibold text-[#FAFAFA] flex items-center gap-2">
             <FolderGit2 className="h-4 w-4 text-[#4ADE80] shrink-0" />
-            <span>Select deployment directory</span>
+            <span>Select frontend directory</span>
           </h3>
           <p className="text-[12px] text-[#85858D] mt-0.5 truncate">
-            {projects.length} {projects.length === 1 ? 'package' : 'packages'} found in{' '}
+            {frontendProjects.length > 0
+              ? `${frontendProjects.length} frontend ${
+                  frontendProjects.length === 1 ? 'app' : 'apps'
+                } found in `
+              : 'No frontend code found in '}
             <span className="font-mono text-[#A1A1AA]">
               {cloneUrl.replace(/^https?:\/\/github\.com\//, '').replace(/\.git$/, '')}
             </span>
@@ -135,12 +139,10 @@ export function RepositorySelector({
         </div>
       </div>
 
-      {projects.length > 0 ? (
+      {frontendProjects.length > 0 ? (
         <div className="grid gap-2 max-h-[240px] overflow-y-auto dark-scrollbar pr-0.5">
-          {projects.map((project) => {
+          {frontendProjects.map((project) => {
             const isSelected = !useCustomDir && selectedDir === project.dir;
-            const isFrontend = project.kind === 'frontend';
-            const isBackend = project.kind === 'backend';
 
             return (
               <button
@@ -154,22 +156,8 @@ export function RepositorySelector({
                 }`}
               >
                 <div className="flex items-start gap-3 min-w-0">
-                  <div
-                    className={`mt-0.5 h-8 w-8 rounded-[6px] border flex items-center justify-center shrink-0 ${
-                      isFrontend
-                        ? 'border-[#4ADE80]/30 bg-[#4ADE80]/10 text-[#4ADE80]'
-                        : isBackend
-                        ? 'border-[#FBBF24]/30 bg-[#FBBF24]/10 text-[#FBBF24]'
-                        : 'border-[#292929] bg-[#171717] text-[#A1A1AA]'
-                    }`}
-                  >
-                    {isFrontend ? (
-                      <Globe className="h-4 w-4" />
-                    ) : isBackend ? (
-                      <Server className="h-4 w-4" />
-                    ) : (
-                      <Folder className="h-4 w-4" />
-                    )}
+                  <div className="mt-0.5 h-8 w-8 rounded-[6px] border border-[#4ADE80]/30 bg-[#4ADE80]/10 text-[#4ADE80] flex items-center justify-center shrink-0">
+                    <Globe className="h-4 w-4" />
                   </div>
 
                   <div className="min-w-0">
@@ -177,27 +165,16 @@ export function RepositorySelector({
                       <span className="font-mono text-[13px] font-medium text-[#FAFAFA]">
                         {project.dir === '.' ? '/ (Repository root)' : project.dir}
                       </span>
-                      <span
-                        className={`text-[11px] px-2 py-0.5 rounded-[6px] border font-medium ${
-                          isFrontend
-                            ? 'border-[#4ADE80]/25 bg-[#4ADE80]/10 text-[#4ADE80]'
-                            : isBackend
-                            ? 'border-[#FBBF24]/25 bg-[#FBBF24]/10 text-[#FBBF24]'
-                            : 'border-[#292929] bg-[#171717] text-[#A1A1AA]'
-                        }`}
-                      >
+                      <span className="text-[11px] px-2 py-0.5 rounded-[6px] border border-[#4ADE80]/25 bg-[#4ADE80]/10 text-[#4ADE80] font-medium">
                         {project.framework}
                       </span>
-                      {isFrontend && (
-                        <span className="text-[11px] text-[#4ADE80]">Frontend</span>
-                      )}
-                      {isBackend && (
-                        <span className="text-[11px] text-[#FBBF24]">Backend</span>
-                      )}
+                      <span className="text-[11px] text-[#4ADE80]">Frontend</span>
                     </div>
                     <p className="text-[12px] text-[#85858D] mt-1 truncate font-mono">
                       {project.hasBuildScript
                         ? `npm run build (${project.buildScript})`
+                        : project.framework === 'Static HTML'
+                        ? 'Static site (index.html — no build step required)'
                         : 'No build script in package.json'}
                     </p>
                   </div>
@@ -215,28 +192,66 @@ export function RepositorySelector({
           })}
         </div>
       ) : (
-        <div className="rounded-[8px] border border-[#292929] bg-[#0A0A0A] p-3.5 text-[13px] text-[#A1A1AA]">
-          No <code className="font-mono text-[#FAFAFA]">package.json</code> files were detected.
-          You can deploy the root directory for plain static files or enter a custom path below.
+        <div className="rounded-[8px] border border-[#FBBF24]/30 bg-[#FBBF24]/10 p-3.5 space-y-2">
+          <div className="flex items-start gap-2 text-[13px] font-medium text-[#FBBF24]">
+            <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+            <span>No frontend code was found in this repository.</span>
+          </div>
+          {nonFrontendProjects.length > 0 && (
+            <p className="text-[12px] text-[#FAFAFA]/80">
+              Detected only non-frontend folder(s):{' '}
+              <span className="font-mono">
+                {nonFrontendProjects
+                  .map((p) => `${p.dir === '.' ? 'root' : p.dir} (${p.framework})`)
+                  .join(', ')}
+              </span>
+              . PushPort builds and hosts frontend / static apps only.
+            </p>
+          )}
+          <p className="text-[12px] text-[#A1A1AA]">
+            If your frontend lives in a subfolder or different GitHub location, enter the exact
+            folder path or paste the GitHub folder URL below (for example:{' '}
+            <code className="font-mono text-[#FAFAFA]">
+              https://github.com/user/repo/tree/main/client
+            </code>
+            ).
+          </p>
         </div>
       )}
 
       <div className="space-y-2">
-        <button
-          type="button"
-          onClick={onToggleCustomDir}
-          className="text-[12px] text-[#A1A1AA] hover:text-[#FAFAFA] transition-colors underline underline-offset-4"
-        >
-          {useCustomDir ? 'Choose from detected folders' : 'Or enter a custom root directory'}
-        </button>
+        {frontendProjects.length > 0 && (
+          <button
+            type="button"
+            onClick={onToggleCustomDir}
+            className="text-[12px] text-[#A1A1AA] hover:text-[#FAFAFA] transition-colors underline underline-offset-4"
+          >
+            {useCustomDir ? 'Choose from detected folders' : 'Or enter a custom frontend path'}
+          </button>
+        )}
 
-        {useCustomDir && (
-          <Input
-            value={customDir}
-            onChange={(e) => onChangeCustomDir(e.target.value)}
-            placeholder="e.g. frontend or apps/web (leave blank for root)"
-            className="font-mono text-[13px]"
-          />
+        {(useCustomDir || frontendProjects.length === 0) && (
+          <div className="space-y-1">
+            {frontendProjects.length === 0 && (
+              <label
+                htmlFor="custom-frontend-dir"
+                className="block text-[12px] font-medium text-[#FAFAFA]"
+              >
+                Exact frontend folder path or GitHub tree URL
+              </label>
+            )}
+            <Input
+              id="custom-frontend-dir"
+              value={customDir}
+              onChange={(e) => onChangeCustomDir(e.target.value)}
+              placeholder={
+                frontendProjects.length === 0
+                  ? 'e.g. client, apps/web, . (root), or https://github.com/.../tree/main/frontend'
+                  : 'e.g. frontend or apps/web (leave blank for root)'
+              }
+              className="font-mono text-[13px]"
+            />
+          </div>
         )}
       </div>
 

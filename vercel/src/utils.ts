@@ -150,7 +150,11 @@ interface PackageJsonShape {
     workspaces?: unknown;
 }
 
-export function classifyPackageJson(dir: string, pkg: PackageJsonShape): DetectedProject {
+export function classifyPackageJson(
+    dir: string,
+    pkg: PackageJsonShape,
+    hasIndexHtml = false
+): DetectedProject {
     const deps = {
         ...(pkg.dependencies || {}),
         ...(pkg.devDependencies || {}),
@@ -182,8 +186,17 @@ export function classifyPackageJson(dir: string, pkg: PackageJsonShape): Detecte
     } else if (has("svelte") || has("@sveltejs/kit")) {
         framework = "Svelte";
         kind = "frontend";
-    } else if (has("vue")) {
-        framework = "Vue";
+    } else if (has("vue") || has("nuxt")) {
+        framework = has("nuxt") ? "Nuxt" : "Vue";
+        kind = "frontend";
+    } else if (has("gatsby")) {
+        framework = "Gatsby";
+        kind = "frontend";
+    } else if (has("remix") || has("@remix-run/react")) {
+        framework = "Remix";
+        kind = "frontend";
+    } else if (has("solid-js") || has("preact") || has("@builder.io/qwik")) {
+        framework = has("solid-js") ? "SolidJS" : has("preact") ? "Preact" : "Qwik";
         kind = "frontend";
     } else if (has("react") || has("react-dom")) {
         framework = "React";
@@ -207,6 +220,13 @@ export function classifyPackageJson(dir: string, pkg: PackageJsonShape): Detecte
     } else if (pkg.workspaces) {
         framework = "Monorepo Root";
         kind = "other";
+    } else if (hasIndexHtml || has("webpack") || has("parcel")) {
+        framework = has("parcel")
+            ? "Parcel Frontend"
+            : has("webpack")
+            ? "Webpack Frontend"
+            : "Frontend App";
+        kind = "frontend";
     }
 
     const result: DetectedProject = {
@@ -224,33 +244,67 @@ export function classifyPackageJson(dir: string, pkg: PackageJsonShape): Detecte
     return result;
 }
 
-export function findPackageJsonDirs(rootPath: string, currentRel = ""): DetectedProject[] {
+const STATIC_SCAN_IGNORED_DIRS = new Set(["node_modules", ".git", "dist", "build", "out"]);
+
+export function createStaticHtmlProject(dir: string): DetectedProject {
+    return {
+        dir: dir || ".",
+        name: dir ? path.posix.basename(dir) : "root",
+        kind: "frontend",
+        framework: "Static HTML",
+        hasBuildScript: false,
+    };
+}
+
+export function isIgnoredStaticHtmlDir(relDir: string, pkgDirs: Set<string>): boolean {
+    if (pkgDirs.has(relDir)) return true;
+    const parts = relDir ? relDir.split("/") : [];
+    const last = parts[parts.length - 1];
+    if (last === "public") {
+        const parentDir = parts.slice(0, -1).join("/");
+        if (pkgDirs.has(parentDir)) return true;
+    }
+    return false;
+}
+
+export function findPackageJsonDirs(
+    rootPath: string,
+    currentRel = "",
+    pkgDirs: Set<string> = new Set()
+): DetectedProject[] {
     const results: DetectedProject[] = [];
     const currentFull = currentRel ? path.join(rootPath, currentRel) : rootPath;
     const pkgPath = path.join(currentFull, "package.json");
+    const indexHtmlPath = path.join(currentFull, "index.html");
 
     if (fs.existsSync(pkgPath)) {
         try {
             const raw = fs.readFileSync(pkgPath, "utf-8");
             const pkg = JSON.parse(raw) as PackageJsonShape;
-            results.push(classifyPackageJson(currentRel, pkg));
+            pkgDirs.add(currentRel);
+            const hasIndexHtml =
+                fs.existsSync(indexHtmlPath) ||
+                fs.existsSync(path.join(currentFull, "public", "index.html"));
+            results.push(classifyPackageJson(currentRel, pkg, hasIndexHtml));
         } catch {
             // Skip unreadable or invalid package.json
         }
+    } else if (fs.existsSync(indexHtmlPath) && !isIgnoredStaticHtmlDir(currentRel, pkgDirs)) {
+        results.push(createStaticHtmlProject(currentRel));
     }
 
     const entries = fs.readdirSync(currentFull, { withFileTypes: true });
     for (const entry of entries) {
         if (!entry.isDirectory()) continue;
-        if (entry.name === "node_modules" || entry.name === ".git" || entry.name === "dist" || entry.name === "build") {
+        if (STATIC_SCAN_IGNORED_DIRS.has(entry.name)) {
             continue;
         }
-        // Limit depth to 3 levels to keep scanning fast
+        // Limit depth to 5 levels to support deeper monorepos
         const depth = currentRel ? currentRel.split("/").length : 0;
-        if (depth >= 3) continue;
+        if (depth >= 5) continue;
 
         const nextRel = currentRel ? `${currentRel}/${entry.name}` : entry.name;
-        results.push(...findPackageJsonDirs(rootPath, nextRel));
+        results.push(...findPackageJsonDirs(rootPath, nextRel, pkgDirs));
     }
 
     return results;

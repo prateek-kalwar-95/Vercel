@@ -10,6 +10,71 @@ export interface InspectRepoResult {
   projects: DetectedProject[];
 }
 
+export function extractFrontendSubpath(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      const host = parsed.hostname.toLowerCase();
+      if (host === 'github.com' || host === 'www.github.com') {
+        const segments = parsed.pathname.split('/').filter(Boolean);
+        if ((segments[2] === 'tree' || segments[2] === 'blob') && segments.length > 4) {
+          return segments.slice(4).join('/').replace(/^\/+|\/+$/g, '');
+        }
+        return '.';
+      }
+    } catch {
+      // Fall through to treating as relative directory path
+    }
+  }
+
+  return trimmed.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '') || '.';
+}
+
+export function resolveFrontendInspectionSelection(result: InspectRepoResult): {
+  selectedDir: string;
+  customDir: string;
+  useCustomDir: boolean;
+} {
+  const frontendProjects = result.projects.filter((p) => p.kind === 'frontend');
+  const suggested = result.suggestedDir;
+  const matchingSuggested = suggested
+    ? frontendProjects.find((p) => p.dir === suggested)
+    : undefined;
+
+  if (matchingSuggested) {
+    return {
+      selectedDir: matchingSuggested.dir,
+      customDir: '',
+      useCustomDir: false,
+    };
+  }
+
+  if (suggested) {
+    return {
+      selectedDir: suggested,
+      customDir: suggested,
+      useCustomDir: true,
+    };
+  }
+
+  if (frontendProjects.length > 0) {
+    return {
+      selectedDir: frontendProjects[0].dir,
+      customDir: '',
+      useCustomDir: false,
+    };
+  }
+
+  return {
+    selectedDir: '',
+    customDir: '',
+    useCustomDir: true,
+  };
+}
+
 export async function inspectRepository(repoUrl: string): Promise<InspectRepoResult> {
   const authHeaders = await getAuthHeaders();
   const res = await fetch(`${API_BASE}/inspect`, {

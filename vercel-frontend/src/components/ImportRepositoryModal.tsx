@@ -7,9 +7,11 @@ import { useToast } from '../store/useToast';
 import {
   createDeployment,
   EnvVarDraft,
+  extractFrontendSubpath,
   inspectRepository,
   InspectRepoResult,
   MAX_GUEST_TTL_MINUTES,
+  resolveFrontendInspectionSelection,
 } from '../lib/deploymentApi';
 import { Button } from './ui/Button';
 import { Input } from './ui/Input';
@@ -104,29 +106,10 @@ export function ImportRepositoryModal({ open, onClose }: ImportRepositoryModalPr
       setInspectResult(result);
       setBranch(result.branch || '');
 
-      const suggested = result.suggestedDir;
-      const matchingSuggested = suggested
-        ? result.projects.find((p) => p.dir === suggested)
-        : undefined;
-      const firstFrontend = result.projects.find((p) => p.kind === 'frontend');
-
-      if (matchingSuggested) {
-        setSelectedDir(matchingSuggested.dir);
-        setUseCustomDir(false);
-      } else if (suggested) {
-        setSelectedDir(suggested);
-        setCustomDir(suggested);
-        setUseCustomDir(true);
-      } else if (firstFrontend) {
-        setSelectedDir(firstFrontend.dir);
-        setUseCustomDir(false);
-      } else if (result.projects.length > 0) {
-        setSelectedDir(result.projects[0].dir);
-        setUseCustomDir(false);
-      } else {
-        setSelectedDir('.');
-        setUseCustomDir(false);
-      }
+      const selection = resolveFrontendInspectionSelection(result);
+      setSelectedDir(selection.selectedDir);
+      setCustomDir(selection.customDir);
+      setUseCustomDir(selection.useCustomDir);
     } catch (err: any) {
       setApiError(err.message || 'Failed to inspect repository. Ensure the API server is running.');
     } finally {
@@ -138,7 +121,10 @@ export function ImportRepositoryModal({ open, onClose }: ImportRepositoryModalPr
     const targetUrl = inspectResult?.cloneUrl || repoUrl.trim();
     if (!targetUrl || isDeploying) return;
 
-    const effectiveDir = useCustomDir ? customDir.trim() || '.' : selectedDir;
+    const effectiveDir = useCustomDir
+      ? extractFrontendSubpath(customDir)
+      : selectedDir;
+    if (!effectiveDir) return;
 
     setIsDeploying(true);
     setApiError(null);
@@ -197,7 +183,15 @@ export function ImportRepositoryModal({ open, onClose }: ImportRepositoryModalPr
     }
   };
 
-  const activeDir = useCustomDir ? customDir.trim() || '.' : selectedDir;
+  const activeDir = useCustomDir
+    ? extractFrontendSubpath(customDir)
+    : selectedDir;
+  const hasDetectedFrontend = Boolean(
+    inspectResult?.projects.some((p) => p.kind === 'frontend')
+  );
+  const canDeploy = Boolean(
+    activeDir && (hasDetectedFrontend || customDir.trim().length > 0 || inspectResult?.suggestedDir)
+  );
 
   return (
     <div
@@ -373,12 +367,14 @@ export function ImportRepositoryModal({ open, onClose }: ImportRepositoryModalPr
               <Button
                 type="submit"
                 variant="primary"
-                disabled={isDeploying || isInspecting}
+                disabled={isDeploying || isInspecting || !canDeploy}
                 isLoading={isDeploying}
                 className="gap-1.5"
               >
                 {isDeploying ? (
                   'Deploying...'
+                ) : !canDeploy ? (
+                  'Enter frontend path to deploy'
                 ) : (
                   <>
                     Deploy {activeDir === '.' ? 'root' : activeDir}{' '}

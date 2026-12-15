@@ -27,8 +27,10 @@ import {
 } from "./supabase.js";
 import {
     classifyPackageJson,
+    createStaticHtmlProject,
     findPackageJsonDirs,
     generateRandomId,
+    isIgnoredStaticHtmlDir,
     normalizeRootDir,
     normalizeSubdomain,
     parseRepoUrl,
@@ -549,9 +551,34 @@ async function inspectViaGitHubApi(
                 item.type === "blob" &&
                 (item.path === "package.json" || item.path.endsWith("/package.json")) &&
                 !item.path.includes("node_modules/") &&
-                item.path.split("/").length <= 4
+                item.path.split("/").length <= 6
         )
         .map((item) => item.path);
+
+    const pkgDirs = new Set(
+        pkgPaths.map((pkgPath) =>
+            pkgPath === "package.json" ? "" : pkgPath.slice(0, -"/package.json".length)
+        )
+    );
+
+    const ignoredHtmlSegment = /(^|\/)(node_modules|dist|build|out|\.git)\//;
+    const allHtmlDirs = new Set(
+        treeItems
+            .filter(
+                (item) =>
+                    item.type === "blob" &&
+                    (item.path === "index.html" || item.path.endsWith("/index.html")) &&
+                    !ignoredHtmlSegment.test(item.path) &&
+                    item.path.split("/").length <= 6
+            )
+            .map((item) =>
+                item.path === "index.html" ? "" : item.path.slice(0, -"/index.html".length)
+            )
+    );
+
+    const staticHtmlProjects = Array.from(allHtmlDirs)
+        .filter((dir) => !isIgnoredStaticHtmlDir(dir, pkgDirs))
+        .map((dir) => createStaticHtmlProject(dir));
 
     let resolvedBranch = branch || "";
     if (!resolvedBranch) {
@@ -579,15 +606,24 @@ async function inspectViaGitHubApi(
                 const rawRes = await fetch(rawUrl, { headers: rawHeaders });
                 if (!rawRes.ok) return null;
                 const pkg = (await rawRes.json()) as Record<string, unknown>;
-                return classifyPackageJson(dir, pkg);
+                const publicSubdir = dir ? `${dir}/public` : "public";
+                const hasIndexHtml = allHtmlDirs.has(dir) || allHtmlDirs.has(publicSubdir);
+                return classifyPackageJson(dir, pkg, hasIndexHtml);
             } catch {
                 return null;
             }
         })
     );
 
+    const validProjects = projects.filter((p): p is DetectedProject => p !== null);
+    for (const staticProject of staticHtmlProjects) {
+        if (!validProjects.some((p) => p.dir === staticProject.dir)) {
+            validProjects.push(staticProject);
+        }
+    }
+
     return {
-        projects: projects.filter((p): p is DetectedProject => p !== null),
+        projects: validProjects,
         resolvedBranch,
     };
 }

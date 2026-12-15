@@ -20,10 +20,12 @@ import { useToast } from '../store/useToast';
 import {
   createDeployment,
   EnvVarDraft,
+  extractFrontendSubpath,
   fetchGitHubRepos,
   GitHubRepoItem,
   inspectRepository,
   InspectRepoResult,
+  resolveFrontendInspectionSelection,
 } from '../lib/deploymentApi';
 import { Button } from '../components/ui/Button';
 import { Input } from '../components/ui/Input';
@@ -200,29 +202,10 @@ export function NewDeployment() {
       setInspectResult(result);
       setBranch(result.branch || '');
 
-      const suggested = result.suggestedDir;
-      const matchingSuggested = suggested
-        ? result.projects.find((p) => p.dir === suggested)
-        : undefined;
-      const firstFrontend = result.projects.find((p) => p.kind === 'frontend');
-
-      if (matchingSuggested) {
-        setSelectedDir(matchingSuggested.dir);
-        setUseCustomDir(false);
-      } else if (suggested) {
-        setSelectedDir(suggested);
-        setCustomDir(suggested);
-        setUseCustomDir(true);
-      } else if (firstFrontend) {
-        setSelectedDir(firstFrontend.dir);
-        setUseCustomDir(false);
-      } else if (result.projects.length > 0) {
-        setSelectedDir(result.projects[0].dir);
-        setUseCustomDir(false);
-      } else {
-        setSelectedDir('.');
-        setUseCustomDir(false);
-      }
+      const selection = resolveFrontendInspectionSelection(result);
+      setSelectedDir(selection.selectedDir);
+      setCustomDir(selection.customDir);
+      setUseCustomDir(selection.useCustomDir);
     } catch (err: any) {
       setApiError(err.message || 'Failed to inspect repository. Ensure the API server is running.');
     } finally {
@@ -235,7 +218,10 @@ export function NewDeployment() {
     const targetUrl = inspectResult?.cloneUrl || repoUrl.trim();
     if (!targetUrl || isDeploying) return;
 
-    const effectiveDir = useCustomDir ? customDir.trim() || '.' : selectedDir;
+    const effectiveDir = useCustomDir
+      ? extractFrontendSubpath(customDir)
+      : selectedDir;
+    if (!effectiveDir) return;
 
     setIsDeploying(true);
     setApiError(null);
@@ -293,7 +279,15 @@ export function NewDeployment() {
     }
   };
 
-  const activeDir = useCustomDir ? customDir.trim() || '.' : selectedDir;
+  const activeDir = useCustomDir
+    ? extractFrontendSubpath(customDir)
+    : selectedDir;
+  const hasDetectedFrontend = Boolean(
+    inspectResult?.projects.some((p) => p.kind === 'frontend')
+  );
+  const canDeploy = Boolean(
+    activeDir && (hasDetectedFrontend || customDir.trim().length > 0 || inspectResult?.suggestedDir)
+  );
 
   return (
     <div className="mx-auto max-w-[780px] space-y-8 py-2 sm:py-4">
@@ -440,11 +434,13 @@ export function NewDeployment() {
                 variant="primary"
                 onClick={() => void handleDeploy()}
                 isLoading={isDeploying}
-                disabled={isDeploying}
+                disabled={isDeploying || !canDeploy}
                 className="gap-1.5"
               >
                 {isDeploying ? (
                   'Deploying...'
+                ) : !canDeploy ? (
+                  'Enter frontend path to deploy'
                 ) : (
                   <>
                     Deploy {activeDir === '.' ? 'root' : activeDir}{' '}
