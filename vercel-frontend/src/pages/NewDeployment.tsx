@@ -188,6 +188,12 @@ export function NewDeployment() {
     });
   }, [repos, repoSearch, visibilityFilter]);
 
+  const isSearchingRepos = repoSearch.trim().length > 0;
+  const visibleRepos = useMemo(
+    () => (isSearchingRepos ? filteredRepos : filteredRepos.slice(0, 5)),
+    [filteredRepos, isSearchingRepos]
+  );
+
   const handleConnectWithToken = async (e: React.FormEvent) => {
     e.preventDefault();
     if (patSubmitting) return;
@@ -677,46 +683,55 @@ export function NewDeployment() {
                 No repositories match your search.
               </div>
             ) : (
-              <div className="divide-y divide-[#292929] rounded-[10px] border border-[#292929] bg-[#0A0A0A] overflow-hidden">
-                {filteredRepos.map((repo) => {
-                  const isThisInspecting = inspectingRepoUrl === repo.url;
-                  return (
-                    <div
-                      key={repo.id}
-                      className="flex items-center justify-between gap-4 px-4 py-3.5 hover:bg-[#111111] transition-colors"
-                    >
-                      <div className="flex items-center gap-3.5 min-w-0">
-                        <ProjectIcon seed={repo.name} className="h-8 w-8" />
-                        <div className="flex items-center gap-2 min-w-0 flex-wrap">
-                          <span className="text-[14px] font-medium text-[#FAFAFA] truncate">
-                            {repo.name}
-                          </span>
-                          {repo.private && (
-                            <Lock
-                              className="h-3.5 w-3.5 text-[#85858D] shrink-0"
-                              aria-label="Private repository"
-                            />
-                          )}
-                          <span className="text-[13px] text-[#85858D]">
-                            · {formatShortDate(repo.updatedAt)}
-                          </span>
-                        </div>
-                      </div>
-
-                      <Button
-                        type="button"
-                        variant="primary"
-                        size="sm"
-                        isLoading={isThisInspecting}
-                        disabled={isInspecting}
-                        onClick={() => void handleInspect(repo.url)}
-                        className="shrink-0 px-4"
+              <div className="space-y-2.5">
+                <div className="divide-y divide-[#292929] rounded-[10px] border border-[#292929] bg-[#0A0A0A] overflow-hidden">
+                  {visibleRepos.map((repo) => {
+                    const isThisInspecting = inspectingRepoUrl === repo.url;
+                    return (
+                      <div
+                        key={repo.id}
+                        className="flex items-center justify-between gap-4 px-4 py-3.5 hover:bg-[#111111] transition-colors"
                       >
-                        {isThisInspecting ? 'Importing...' : 'Import'}
-                      </Button>
-                    </div>
-                  );
-                })}
+                        <div className="flex items-center gap-3.5 min-w-0">
+                          <ProjectIcon seed={repo.name} className="h-8 w-8" />
+                          <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                            <span className="text-[14px] font-medium text-[#FAFAFA] truncate">
+                              {repo.name}
+                            </span>
+                            {repo.private && (
+                              <Lock
+                                className="h-3.5 w-3.5 text-[#85858D] shrink-0"
+                                aria-label="Private repository"
+                              />
+                            )}
+                            <span className="text-[13px] text-[#85858D]">
+                              · {formatShortDate(repo.updatedAt)}
+                            </span>
+                          </div>
+                        </div>
+
+                        <Button
+                          type="button"
+                          variant="primary"
+                          size="sm"
+                          isLoading={isThisInspecting}
+                          disabled={isInspecting}
+                          onClick={() => void handleInspect(repo.url)}
+                          className="shrink-0 px-4"
+                        >
+                          {isThisInspecting ? 'Importing...' : 'Import'}
+                        </Button>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {!isSearchingRepos && filteredRepos.length > 5 && (
+                  <p className="text-[12px] text-[#85858D] px-1">
+                    Showing the 5 most recent repositories out of {filteredRepos.length}. Use{' '}
+                    <span className="text-[#A1A1AA]">Search...</span> to find older repositories.
+                  </p>
+                )}
               </div>
             )}
           </div>
