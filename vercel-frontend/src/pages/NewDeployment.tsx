@@ -33,9 +33,18 @@ import { Dashboard } from './Dashboard';
 
 type RepoVisibilityFilter = 'all' | 'public' | 'private';
 
-function validateRepoUrl(value: string): string | null {
+function normalizeRepoInput(value: string): string {
   const trimmed = value.trim();
-  if (!trimmed) return null;
+  if (!trimmed) return '';
+  if (/^github\.com\//i.test(trimmed) || /^www\.github\.com\//i.test(trimmed)) {
+    return `https://${trimmed}`;
+  }
+  return trimmed;
+}
+
+function validateRepoUrl(value: string): string | null {
+  const trimmed = normalizeRepoInput(value);
+  if (!trimmed) return 'Enter a GitHub repository URL to deploy.';
 
   try {
     const url = new URL(trimmed);
@@ -44,7 +53,7 @@ function validateRepoUrl(value: string): string | null {
     }
     const parts = url.pathname.split('/').filter(Boolean);
     if (parts.length < 2) {
-      return 'Include both owner and repository name (e.g. github.com/user/repo).';
+      return 'Include both owner and repository name (e.g. https://github.com/user/repo).';
     }
     return null;
   } catch {
@@ -171,10 +180,9 @@ export function NewDeployment() {
   }
 
   const validationError = touched ? validateRepoUrl(repoUrl) : null;
-  const isUrlValid = Boolean(repoUrl.trim()) && validateRepoUrl(repoUrl) === null;
 
   const handleInspect = async (overrideUrl?: string) => {
-    const target = (overrideUrl ?? repoUrl).trim();
+    const target = normalizeRepoInput(overrideUrl ?? repoUrl);
     if (!overrideUrl) {
       setTouched(true);
       const err = validateRepoUrl(target);
@@ -318,15 +326,18 @@ export function NewDeployment() {
                 aria-hidden="true"
               />
               <Input
-                type="url"
+                type="text"
+                inputMode="url"
                 value={repoUrl}
                 onChange={(e) => {
                   setRepoUrl(e.target.value);
                   setInspectResult(null);
                   setApiError(null);
                 }}
-                onBlur={() => setTouched(true)}
-                placeholder="Enter a git repository URL..."
+                onBlur={() => {
+                  if (repoUrl.trim()) setTouched(true);
+                }}
+                placeholder="https://github.com/username/repository"
                 className="h-11 pl-10 bg-[#111111] font-mono text-[13px]"
                 aria-invalid={Boolean(validationError)}
               />
@@ -335,7 +346,7 @@ export function NewDeployment() {
             <Button
               type="submit"
               variant="primary"
-              disabled={!isUrlValid || isInspecting || isDeploying}
+              disabled={isInspecting || isDeploying}
               isLoading={isInspecting && !inspectingRepoUrl}
               className="h-11 px-5 gap-2 shrink-0"
             >
@@ -355,6 +366,12 @@ export function NewDeployment() {
           </div>
           {validationError && (
             <p className="text-[12px] text-[#F87171]">{validationError}</p>
+          )}
+          {apiError && !inspectResult && !githubConnected && (
+            <div className="flex items-start gap-2.5 rounded-[8px] border border-[#F87171]/30 bg-[#F87171]/10 p-3 text-[13px] text-[#F87171]">
+              <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+              <span>{apiError}</span>
+            </div>
           )}
         </form>
 

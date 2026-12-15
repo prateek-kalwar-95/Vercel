@@ -505,7 +505,16 @@ function buildAuthenticatedCloneUrl(cloneUrl: string, githubToken?: string | nul
 }
 
 function sanitizeGitMessage(message: string): string {
-    return message.replace(/x-access-token:[^@]+@/gi, "x-access-token:***@");
+    const cleaned = message.replace(/x-access-token:[^@]+@/gi, "x-access-token:***@");
+    if (/could not read Username|Authentication failed|terminal prompts disabled/i.test(cleaned)) {
+        return "Repository not found or private. Connect your GitHub account to access private repositories.";
+    }
+    return cleaned;
+}
+
+function createNonInteractiveGit(baseDir?: string) {
+    const git = baseDir ? simpleGit(baseDir) : simpleGit();
+    return git.env({ ...process.env, GIT_TERMINAL_PROMPT: "0" });
 }
 
 async function inspectViaGitHubApi(
@@ -1173,7 +1182,7 @@ app.post("/inspect", async (req, res) => {
                     cloneArgs.push("--branch", parsed.branch);
                 }
                 const authCloneUrl = buildAuthenticatedCloneUrl(parsed.cloneUrl, ghConn?.token);
-                await simpleGit().clone(authCloneUrl, tempPath, cloneArgs);
+                await createNonInteractiveGit().clone(authCloneUrl, tempPath, cloneArgs);
                 projects = findPackageJsonDirs(tempPath);
             } finally {
                 fs.rmSync(tempPath, { recursive: true, force: true });
@@ -1216,7 +1225,7 @@ async function runIngestionPipeline(
             cloneArgs.push("--branch", branch);
         }
         const authCloneUrl = buildAuthenticatedCloneUrl(cloneUrl, githubToken);
-        await simpleGit().clone(authCloneUrl, folderPath, cloneArgs);
+        await createNonInteractiveGit().clone(authCloneUrl, folderPath, cloneArgs);
 
         let resolvedBranch = branch || "";
         let commitHash = "";
