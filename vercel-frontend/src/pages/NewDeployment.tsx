@@ -35,6 +35,8 @@ import { Dashboard } from './Dashboard';
 
 type RepoVisibilityFilter = 'all' | 'public' | 'private';
 
+const cachedReposByUser: Record<string, GitHubRepoItem[]> = {};
+
 function normalizeRepoInput(value: string): string {
   const trimmed = value.trim();
   if (!trimmed) return '';
@@ -86,7 +88,9 @@ export function NewDeployment() {
   const addDeployment = useStore((state) => state.addDeployment);
   const showToast = useToast((state) => state.showToast);
 
-  const [repos, setRepos] = useState<GitHubRepoItem[]>([]);
+  const [repos, setRepos] = useState<GitHubRepoItem[]>(() =>
+    user?.id && cachedReposByUser[user.id] ? cachedReposByUser[user.id] : []
+  );
   const [reposLoading, setReposLoading] = useState(false);
   const [reposError, setReposError] = useState<string | null>(null);
   const [repoSearch, setRepoSearch] = useState('');
@@ -112,28 +116,52 @@ export function NewDeployment() {
   const [apiError, setApiError] = useState<string | null>(null);
 
   const accountMenuRef = useRef<HTMLDivElement>(null);
-
-  const loadGitHubRepos = useCallback(async () => {
-    setReposLoading(true);
-    setReposError(null);
-    try {
-      const data = await fetchGitHubRepos();
-      setRepos(data.repos || []);
-    } catch (err: any) {
-      if (err.code === 'GITHUB_REAUTH' || err.code === 'GITHUB_NOT_CONNECTED') {
-        void refreshGitHubStatus();
-      }
-      setReposError(err.message || 'Failed to load GitHub repositories.');
-    } finally {
-      setReposLoading(false);
-    }
-  }, [refreshGitHubStatus]);
+  const refreshGitHubStatusRef = useRef(refreshGitHubStatus);
 
   useEffect(() => {
-    if (user && githubConnected) {
-      void loadGitHubRepos();
+    refreshGitHubStatusRef.current = refreshGitHubStatus;
+  }, [refreshGitHubStatus]);
+
+  const userId = user?.id ?? null;
+
+  const loadGitHubRepos = useCallback(
+    async (forceRefresh = false) => {
+      if (!userId) return;
+      if (!forceRefresh && cachedReposByUser[userId]) {
+        setRepos(cachedReposByUser[userId]);
+        return;
+      }
+
+      setReposLoading(true);
+      setReposError(null);
+      try {
+        const data = await fetchGitHubRepos();
+        const nextRepos = data.repos || [];
+        cachedReposByUser[userId] = nextRepos;
+        setRepos(nextRepos);
+      } catch (err: any) {
+        if (err.code === 'GITHUB_REAUTH' || err.code === 'GITHUB_NOT_CONNECTED') {
+          delete cachedReposByUser[userId];
+          void refreshGitHubStatusRef.current();
+        }
+        setReposError(err.message || 'Failed to load GitHub repositories.');
+      } finally {
+        setReposLoading(false);
+      }
+    },
+    [userId]
+  );
+
+  useEffect(() => {
+    if (!userId || !githubConnected) {
+      if (userId && !githubConnected) {
+        delete cachedReposByUser[userId];
+        setRepos([]);
+      }
+      return;
     }
-  }, [user, githubConnected, loadGitHubRepos]);
+    void loadGitHubRepos(false);
+  }, [userId, githubConnected, loadGitHubRepos]);
 
   useEffect(() => {
     if (!accountMenuOpen) return;
@@ -565,7 +593,7 @@ export function NewDeployment() {
                       type="button"
                       onClick={() => {
                         setAccountMenuOpen(false);
-                        void loadGitHubRepos();
+                        void loadGitHubRepos(true);
                       }}
                       className="flex w-full items-center gap-2 px-3 py-2 text-[13px] text-[#FAFAFA] hover:bg-[#1C1C1C] text-left"
                     >

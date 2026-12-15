@@ -52,6 +52,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const syncQueueRef = useRef<Promise<void>>(Promise.resolve());
   const lastProviderTokenRef = useRef<string | null>(null);
+  const lastSyncedUserIdRef = useRef<string | null>(null);
   const showToast = useToast((state) => state.showToast);
 
   const syncUserSessionData = useCallback(
@@ -104,31 +105,40 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     let mounted = true;
 
-    const { data: listener } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+    const handleSessionChange = (
+      event: string,
+      nextSession: Session | null
+    ) => {
       if (!mounted) return;
       setSession(nextSession);
-      setUser(nextSession?.user ?? null);
+      const nextUser = nextSession?.user ?? null;
+      setUser((prev) =>
+        prev?.id === nextUser?.id && prev?.email === nextUser?.email ? prev : nextUser
+      );
       setIsLoading(false);
 
       if (nextSession) {
-        syncUserSessionData(nextSession);
+        const userChanged = lastSyncedUserIdRef.current !== nextSession.user.id;
+        if (event !== 'TOKEN_REFRESHED' || userChanged) {
+          lastSyncedUserIdRef.current = nextSession.user.id;
+          syncUserSessionData(nextSession);
+        }
       } else {
+        lastSyncedUserIdRef.current = null;
         lastProviderTokenRef.current = null;
         setGithubConnected(false);
         setGithubUsername(null);
         setGithubAvatarUrl(null);
       }
+    };
+
+    const { data: listener } = supabase.auth.onAuthStateChange((event, nextSession) => {
+      handleSessionChange(event, nextSession);
     });
 
     // Ensure loading clears even if no auth event fires immediately
     supabase.auth.getSession().then(({ data }) => {
-      if (!mounted) return;
-      setSession(data.session);
-      setUser(data.session?.user ?? null);
-      setIsLoading(false);
-      if (data.session) {
-        syncUserSessionData(data.session);
-      }
+      handleSessionChange('INITIAL_SESSION', data.session);
     });
 
     return () => {
