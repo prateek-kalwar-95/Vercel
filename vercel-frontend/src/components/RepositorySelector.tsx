@@ -1,6 +1,8 @@
 import React, { useRef, useState } from 'react';
 import {
   AlertCircle,
+  ArrowRight,
+  Check,
   ChevronDown,
   ChevronRight,
   Folder,
@@ -8,6 +10,7 @@ import {
   Globe,
   Lock,
   Plus,
+  Server,
   Trash2,
   Unlock,
   Upload,
@@ -81,6 +84,7 @@ export function RepositorySelector({
   const shortRepo = cloneUrl
     .replace(/^https?:\/\/github\.com\//, '')
     .replace(/\.git$/, '');
+  const repoDisplayName = shortRepo.split('/').pop() || shortRepo;
 
   const presetLabel = selectedFrontend
     ? selectedFrontend.framework
@@ -288,6 +292,130 @@ export function RepositorySelector({
           </div>
         </div>
       </div>
+
+      {/* Monorepo Application Tree when multiple projects are detected */}
+      {projects.length > 1 && (
+        <div className="space-y-3 pt-1">
+          <p className="text-[12px] text-[#85858D]">
+            Multiple applications detected in this repository. Only{' '}
+            <span className="text-[#FAFAFA] font-medium">frontend</span> applications can be
+            selected to build; other services are shown for reference.
+          </p>
+
+          <div className="space-y-2.5">
+            <div className="flex items-center gap-2 text-[13px] font-medium text-[#FAFAFA]">
+              <Folder className="h-4 w-4 text-[#85858D]" aria-hidden="true" />
+              <span>{repoDisplayName}</span>
+            </div>
+
+            <div className="ml-2 border-l border-[#292929] pl-4 space-y-3">
+              {projects.map((project) => {
+                const isFrontend = project.kind === 'frontend';
+                const isBackend = project.kind === 'backend';
+                const isSelected = isFrontend && !useCustomDir && selectedDir === project.dir;
+
+                return (
+                  <div key={project.dir} className="space-y-1.5">
+                    <div className="flex items-center gap-2 text-[12px] font-mono text-[#A1A1AA]">
+                      <Folder className="h-3.5 w-3.5 text-[#85858D]" aria-hidden="true" />
+                      <span>{project.dir === '.' ? './' : project.dir}</span>
+                    </div>
+
+                    <div
+                      className={`ml-2 flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-[8px] border px-3.5 py-2.5 transition-colors ${
+                        isSelected
+                          ? 'border-[#FAFAFA]/45 bg-[#161616]'
+                          : isFrontend
+                          ? 'border-[#292929] bg-[#111111] hover:border-[#404040]'
+                          : 'border-[#222222] bg-[#0D0D0D] opacity-75'
+                      }`}
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div
+                          className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-[6px] border ${
+                            isFrontend
+                              ? 'border-[#4ADE80]/30 bg-[#4ADE80]/10 text-[#4ADE80]'
+                              : isBackend
+                              ? 'border-[#292929] bg-[#171717] text-[#85858D]'
+                              : 'border-[#292929] bg-[#171717] text-[#85858D]'
+                          }`}
+                        >
+                          {isFrontend ? (
+                            <Globe className="h-3.5 w-3.5" aria-hidden="true" />
+                          ) : isBackend ? (
+                            <Server className="h-3.5 w-3.5" aria-hidden="true" />
+                          ) : (
+                            <Folder className="h-3.5 w-3.5" aria-hidden="true" />
+                          )}
+                        </div>
+
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-[13px] font-medium text-[#FAFAFA] truncate">
+                              {project.name}
+                            </span>
+                            <span
+                              className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${
+                                isFrontend
+                                  ? 'border-[#4ADE80]/25 bg-[#4ADE80]/10 text-[#4ADE80]'
+                                  : 'border-[#292929] bg-[#171717] text-[#85858D]'
+                              }`}
+                            >
+                              {project.framework}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-[#85858D]">
+                            {isFrontend
+                              ? project.hasBuildScript
+                                ? `Frontend · npm run build`
+                                : 'Frontend · Static files'
+                              : isBackend
+                              ? 'Backend service · Display only'
+                              : 'Non-frontend package · Display only'}
+                          </div>
+                        </div>
+                      </div>
+
+                      {isFrontend ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (useCustomDir) {
+                              onToggleCustomDir();
+                            }
+                            onSelectDir(project.dir);
+                          }}
+                          className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-[7px] border px-3 text-[12px] font-medium transition-colors ${
+                            isSelected
+                              ? 'border-[#4ADE80]/40 bg-[#4ADE80]/15 text-[#4ADE80]'
+                              : 'border-[#292929] bg-[#0A0A0A] text-[#FAFAFA] hover:border-[#404040] hover:bg-[#1C1C1C]'
+                          }`}
+                        >
+                          {isSelected ? (
+                            <>
+                              <Check className="h-3.5 w-3.5" />
+                              <span>Selected</span>
+                            </>
+                          ) : (
+                            <>
+                              <span>Select frontend</span>
+                              <ArrowRight className="h-3.5 w-3.5" />
+                            </>
+                          )}
+                        </button>
+                      ) : (
+                        <span className="inline-flex h-7 shrink-0 items-center rounded-[6px] border border-[#242424] bg-[#141414] px-2.5 text-[11px] text-[#85858D]">
+                          Not buildable
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Missing Frontend Code Warning */}
       {frontendProjects.length === 0 && (
