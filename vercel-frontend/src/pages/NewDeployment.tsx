@@ -3,7 +3,6 @@ import { useNavigate } from 'react-router-dom';
 import {
   AlertCircle,
   ArrowLeft,
-  ArrowRight,
   ArrowUp,
   ChevronDown,
   Loader2,
@@ -323,6 +322,85 @@ export function NewDeployment() {
     activeDir && (hasDetectedFrontend || customDir.trim().length > 0 || inspectResult?.suggestedDir)
   );
 
+  if (inspectResult) {
+    return (
+      <div className="mx-auto max-w-[660px] space-y-4 py-2 sm:py-4">
+        <div className="flex items-center justify-between gap-3">
+          <button
+            type="button"
+            onClick={() => {
+              setInspectResult(null);
+              setApiError(null);
+            }}
+            className="inline-flex items-center gap-1.5 text-[13px] text-[#85858D] hover:text-[#FAFAFA] transition-colors"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            Choose another repository
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handleInspect(inspectResult.cloneUrl)}
+            disabled={isInspecting || isDeploying}
+            className="inline-flex items-center gap-1.5 text-[12px] text-[#85858D] hover:text-[#FAFAFA] transition-colors disabled:opacity-50"
+          >
+            <RefreshCw className={`h-3 w-3 ${isInspecting ? 'animate-spin' : ''}`} />
+            <span>{isInspecting ? 'Re-scanning...' : 'Re-scan'}</span>
+          </button>
+        </div>
+
+        <div className="rounded-[12px] border border-[#292929] bg-[#0A0A0A] p-5 sm:p-7 space-y-5">
+          <h1 className="text-[22px] sm:text-[24px] font-semibold tracking-[-0.02em] text-[#FAFAFA] leading-tight">
+            New Project
+          </h1>
+
+          <RepositorySelector
+            cloneUrl={inspectResult.cloneUrl}
+            projects={inspectResult.projects}
+            selectedDir={selectedDir}
+            customDir={customDir}
+            useCustomDir={useCustomDir}
+            branch={branch}
+            ttlMinutes={ttlMinutes}
+            isSignedIn={Boolean(user)}
+            envVars={envVars}
+            onSelectDir={(dir) => {
+              setSelectedDir(dir);
+              setUseCustomDir(false);
+            }}
+            onChangeCustomDir={setCustomDir}
+            onToggleCustomDir={() => setUseCustomDir((prev) => !prev)}
+            onChangeBranch={setBranch}
+            onChangeTtlMinutes={setTtlMinutes}
+            onChangeEnvVars={setEnvVars}
+          />
+
+          {apiError && (
+            <div className="flex items-start gap-2.5 rounded-[8px] border border-[#F87171]/30 bg-[#F87171]/10 p-3 text-[13px] text-[#F87171]">
+              <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+              <span>{apiError}</span>
+            </div>
+          )}
+
+          <Button
+            type="button"
+            variant="primary"
+            onClick={() => void handleDeploy()}
+            isLoading={isDeploying}
+            disabled={isDeploying || isInspecting || !canDeploy}
+            className="w-full h-11 text-[14px] font-medium"
+          >
+            {isDeploying
+              ? 'Deploying...'
+              : !canDeploy
+              ? 'Enter frontend path to deploy'
+              : `Deploy ${activeDir === '.' ? 'root' : activeDir}`}
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="mx-auto max-w-[780px] space-y-8 py-2 sm:py-4">
       <div className="space-y-3">
@@ -380,10 +458,6 @@ export function NewDeployment() {
             >
               {isInspecting && !inspectingRepoUrl ? (
                 'Inspecting...'
-              ) : inspectResult ? (
-                <>
-                  Re-scan
-                </>
               ) : (
                 <>
                   <span>Deploy</span>
@@ -395,7 +469,7 @@ export function NewDeployment() {
           {validationError && (
             <p className="text-[12px] text-[#F87171]">{validationError}</p>
           )}
-          {apiError && !inspectResult && !githubConnected && (
+          {apiError && !githubConnected && (
             <div className="flex items-start gap-2.5 rounded-[8px] border border-[#F87171]/30 bg-[#F87171]/10 p-3 text-[13px] text-[#F87171]">
               <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
               <span>{apiError}</span>
@@ -403,88 +477,7 @@ export function NewDeployment() {
           )}
         </form>
 
-        {/* Step 2: Folder selector after clicking Import or inspecting a URL */}
-        {inspectResult ? (
-          <div className="rounded-[10px] border border-[#292929] bg-[#111111] p-5 sm:p-6 space-y-5">
-            <div className="flex items-center justify-between gap-3">
-              <button
-                type="button"
-                onClick={() => {
-                  setInspectResult(null);
-                  setApiError(null);
-                }}
-                className="inline-flex items-center gap-1.5 text-[13px] text-[#A1A1AA] hover:text-[#FAFAFA]"
-              >
-                <ArrowLeft className="h-3.5 w-3.5" />
-                Choose another repository
-              </button>
-              <span className="font-mono text-[12px] text-[#85858D] truncate">
-                {inspectResult.cloneUrl.replace('https://github.com/', '')}
-              </span>
-            </div>
-
-            <RepositorySelector
-              cloneUrl={inspectResult.cloneUrl}
-              projects={inspectResult.projects}
-              selectedDir={selectedDir}
-              customDir={customDir}
-              useCustomDir={useCustomDir}
-              branch={branch}
-              ttlMinutes={ttlMinutes}
-              isSignedIn={Boolean(user)}
-              envVars={envVars}
-              onSelectDir={(dir) => {
-                setSelectedDir(dir);
-                setUseCustomDir(false);
-              }}
-              onChangeCustomDir={setCustomDir}
-              onToggleCustomDir={() => setUseCustomDir((prev) => !prev)}
-              onChangeBranch={setBranch}
-              onChangeTtlMinutes={setTtlMinutes}
-              onChangeEnvVars={setEnvVars}
-            />
-
-            {apiError && (
-              <div className="flex items-start gap-2.5 rounded-[8px] border border-[#F87171]/30 bg-[#F87171]/10 p-3 text-[13px] text-[#F87171]">
-                <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
-                <span>{apiError}</span>
-              </div>
-            )}
-
-            <div className="flex items-center justify-end gap-2.5 pt-4 border-t border-[#292929]">
-              <Button
-                type="button"
-                variant="ghost"
-                onClick={() => {
-                  setInspectResult(null);
-                  setApiError(null);
-                }}
-                disabled={isDeploying}
-              >
-                Cancel
-              </Button>
-              <Button
-                type="button"
-                variant="primary"
-                onClick={() => void handleDeploy()}
-                isLoading={isDeploying}
-                disabled={isDeploying || !canDeploy}
-                className="gap-1.5"
-              >
-                {isDeploying ? (
-                  'Deploying...'
-                ) : !canDeploy ? (
-                  'Enter frontend path to deploy'
-                ) : (
-                  <>
-                    Deploy {activeDir === '.' ? 'root' : activeDir}{' '}
-                    <ArrowRight className="h-3.5 w-3.5" />
-                  </>
-                )}
-              </Button>
-            </div>
-          </div>
-        ) : !githubConnected ? (
+        {!githubConnected ? (
           /* Signed in, GitHub not connected yet */
           <div className="rounded-[10px] border border-[#292929] bg-[#111111] p-6 space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
